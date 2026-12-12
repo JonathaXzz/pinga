@@ -184,6 +184,13 @@ fn sherex_key_source(source: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
+/// Sherex AMD: [`postfx_asked`] for the pipeline manifest (VODKA 0.6.x). Here, out of the
+/// translation key, so that the manifest's use of it does not make every player translate every
+/// program again.
+pub(crate) fn postfx_left_out() -> Strips {
+    postfx_asked()
+}
+
 // sherex-key-skip: end
 fn build() -> &'static [u8; 32] {
     static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
