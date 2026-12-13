@@ -217,6 +217,11 @@ const REASONS: &[(&str, &str)] = &[
         "none of DLSS, FSR and XeSS is there, or no hook of the title's frame reset",
         "sem DLSS, FSR ou XeSS, ou sem hook do reset de quadro do jogo",
     ),
+    // Pinga: VODKA 0.7.0's Reflection Quality, saved for the next start (#931).
+    (
+        "a crash was reported after changing reflections during play",
+        "houve crash ao mudar os reflexos durante o jogo",
+    ),
 ];
 
 /// The status lines' sentences (`super::ours_status`), the more particular first.

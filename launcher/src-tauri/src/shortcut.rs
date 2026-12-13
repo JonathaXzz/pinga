@@ -10,7 +10,8 @@ use anyhow::{Context, Result, bail};
 const STATE: &str = "desktop-shortcut.txt";
 
 fn name() -> &'static str {
-    if crate::updater::rdna_edition() { "Sherex RDNA.lnk" } else { "Sherex AMD.lnk" }
+    // Pinga by jmxzvk: its own shortcut (a Sherex AMD one on the desktop stays the Sherex launcher's).
+    "Pinga.lnk"
 }
 
 /// The desktop folder (OneDrive's when Windows moved it there). Read as UTF-8: in the console's own
@@ -31,7 +32,7 @@ fn ps_quote(text: &str) -> String {
 fn make(link: &Path, exe: &Path) -> Result<()> {
     let dir = exe.parent().context("The launcher has no folder")?;
     let script = format!(
-        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut({}); $s.TargetPath={}; $s.WorkingDirectory={}; $s.IconLocation={}; $s.Description='Sherex'; $s.Save()",
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut({}); $s.TargetPath={}; $s.WorkingDirectory={}; $s.IconLocation={}; $s.Description='Pinga by jmxzvk'; $s.Save()",
         ps_quote(&link.to_string_lossy()),
         ps_quote(&exe.to_string_lossy()),
         ps_quote(&dir.to_string_lossy()),

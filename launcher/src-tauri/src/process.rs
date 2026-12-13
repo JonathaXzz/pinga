@@ -664,7 +664,9 @@ fn apply_sherex_settings(data_dir: &Path, launch: &config::LaunchOptions) {
     // (an unset one is the title's own, much heavier default).
     let hw = crate::hardware::detect();
     let tier = crate::presets::recommended(hw.vram(), hw.gpu.as_deref().unwrap_or(""));
-    {
+    // Pinga: no preset fills the options left unset: the game runs with the player's settings.ini
+    // as it is, as the approved scripts ran it (the presets stay in the Settings page, by hand).
+    if !crate::updater::PINGA {
         for (key, value) in tier.settings() {
             if !saved.contains_key(*key) {
                 changes.insert((*key).into(), (*value).into());
@@ -765,6 +767,45 @@ fn sherex_amd_env(child: &mut Command, launch: &config::LaunchOptions) {
     if launch.exclusive_fullscreen {
         child.env("LARP_DISPLAY_MODE", "exclusive");
     }
+    pinga_env(child, crate::hardware::detect().vram(), crate::compat::total_ram_gb());
+}
+
+/// Pinga by jmxzvk: what `JOGAR-6800XT.cmd` added to the Sherex configuration, the version played
+/// and approved on an RX 6800 XT (16 GB) with 16 GB of RAM, for the PCs it was chosen for:
+/// - a card of 14 GB or more: 512 MB of kept mip textures on the card (256 above), where the
+///   approved session's card peaked at 12.0 of 15.6 GB;
+/// - a PC of up to 16 GB of RAM (17 GiB counted, Windows reports a little under 16): the
+///   DirectStorage cache on the disk only, not copied into RAM (~1.2 GB of RAM back), 64 MB of
+///   streaming memory kept (the Sherex readme's value for 16 GB) and 4 pipeline workers.
+///
+/// The last three stay the player's to override (they are not the launcher's own keys): one set
+/// in Windows' environment passes through unchanged.
+fn pinga_env(child: &mut Command, vram: usize, ram_gb: f64) {
+    for (key, value) in pinga_values(vram, ram_gb, |key| std::env::var_os(key).is_some()) {
+        child.env(key, value);
+    }
+}
+
+/// Pinga: the profile's keys that stay the player's (not cleared before a launch, see
+/// [`is_managed_larp_env`]): Pinga sets them only when the player's environment has none.
+const PINGA_PLAYER_KEYS: &[&str] = &["LARP_DSTORAGE_RAM_MB", "LARP_ARENA_KEEP", "LARP_PIPELINE_WORKERS"];
+
+/// [`pinga_env`]'s variables for a card of `vram` bytes and `ram_gb` GiB of RAM; `set_by_player`
+/// says whether the player's own environment already has one.
+fn pinga_values(vram: usize, ram_gb: f64, set_by_player: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
+    let mut values = Vec::new();
+    if vram >= 14 << 30 {
+        values.push(("LARP_KEPT_MIPS_MB", "512"));
+    }
+    if ram_gb > 0.0 && ram_gb <= 17.0 {
+        for (key, value) in [("LARP_DSTORAGE_RAM_MB", "0"), ("LARP_ARENA_KEEP", "64"), ("LARP_PIPELINE_WORKERS", "4")] {
+            debug_assert!(PINGA_PLAYER_KEYS.contains(&key));
+            if !set_by_player(key) {
+                values.push((key, value));
+            }
+        }
+    }
+    values
 }
 
 /// Sherex AMD: `SCAN <done>/<total>`, the bytes of game files read before the count.
@@ -1620,7 +1661,11 @@ mod tests {
             assert!(set.iter().any(|k| k == key), "{key} not set by the test launch");
         }
         for key in &set {
-            assert!(is_managed_larp_env(key), "{key} is set by prepare_command but not managed");
+            // (Pinga: the profile's player keys are set only when the player has none of their own)
+            assert!(
+                is_managed_larp_env(key) || PINGA_PLAYER_KEYS.contains(&key.as_str()),
+                "{key} is set by prepare_command but not managed"
+            );
         }
     }
 
@@ -1634,10 +1679,28 @@ mod tests {
     }
 
     #[test]
+    fn pinga_takes_the_approved_6800_xt_profile() {
+        let gib = 1usize << 30;
+        // RX 6800 XT (16 GB) on 16 GB of RAM (Windows reports ~15.9 GiB): the approved script's values.
+        assert_eq!(
+            pinga_values(16 * gib, 15.9, |_| false),
+            [("LARP_KEPT_MIPS_MB", "512"), ("LARP_DSTORAGE_RAM_MB", "0"), ("LARP_ARENA_KEEP", "64"), ("LARP_PIPELINE_WORKERS", "4")]
+        );
+        // A player's own value passes through.
+        assert_eq!(
+            pinga_values(16 * gib, 15.9, |key| key == "LARP_PIPELINE_WORKERS"),
+            [("LARP_KEPT_MIPS_MB", "512"), ("LARP_DSTORAGE_RAM_MB", "0"), ("LARP_ARENA_KEEP", "64")]
+        );
+        // An 8 GB card on 32 GB of RAM, or RAM unknown: nothing of it (the Sherex configuration).
+        assert!(pinga_values(8 * gib, 32.0, |_| false).is_empty());
+        assert!(pinga_values(8 * gib, 0.0, |_| false).is_empty());
+    }
+
+    #[test]
     fn unmanaged_larp_overrides_pass_through() {
         // Sherex AMD: LARP_RT_FAST_TRACE and LARP_NO_MODS are set on every launch (the
         // configuration tested on AMD), so they are the launcher's there ([`SHEREX_LARP_ENV_KEYS`]).
-        for key in ["LARP_PIPELINE_WORKERS", "LARP_SL_BUFFERS", "LARP_SLFG_NO_CAMERA", "LARP_SHADER_OPT"] {
+        for key in ["LARP_PIPELINE_WORKERS", "LARP_SL_BUFFERS", "LARP_SLFG_NO_CAMERA", "LARP_SHADER_OPT", "LARP_ARENA_KEEP", "LARP_DSTORAGE_RAM_MB"] {
             assert!(!is_managed_larp_env(key), "{key} is a user override and must not be cleared");
         }
         // (a managed key matches whatever case the variable was set in)

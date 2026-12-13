@@ -315,8 +315,11 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("fluxer", "https://fluxer.gg/KWtkSeP9"),
     ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
-    // Sherex AMD: where the Sherex AMD updates are published (the updater downloads from here).
+    // Sherex AMD: where the Sherex AMD updates are published (Pinga's base; Pinga downloads nothing
+    // from here).
     ("sherex-releases", "https://github.com/lyrio4148-code/Sherex-AMD/releases"),
+    // Pinga: VODKA, the engine's other base (0.7.0).
+    ("vodka-releases", "https://github.com/skuza-oss/vodka/releases"),
 ];
 
 /// The folder `vodka.exe` runs from (its runtimes, the MFG ini), or the

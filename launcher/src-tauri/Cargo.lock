@@ -3153,8 +3153,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "sherex-launcher"
-version = "1.15.28"
+name = "pinga"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "reqwest 0.12.28",

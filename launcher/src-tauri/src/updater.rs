@@ -101,6 +101,10 @@ const ASSET_PREFIX: &str = "sherex-amd-";
 const ASSET_SUFFIX: &str = "-win64.zip";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Pinga by jmxzvk: this launcher is Pinga's, not Sherex AMD's: nothing is downloaded from the
+/// Sherex AMD releases ([`check`], [`list_releases`], [`install_and_restart`]).
+pub const PINGA: bool = true;
 /// Sherex AMD: the launcher's file name in the release.
 const LAUNCHER_EXE: &str = "sherex-launcher.exe";
 /// Sherex AMD: the AMD replacement shaders' folder (pruned of shaders a release no longer ships).
@@ -160,6 +164,10 @@ fn prune_owned(install_dir: &Path, keep: &std::collections::HashSet<String>) -> 
 /// older version left in [`OWNED_DIRS`] (a release extracted over an older one by hand) goes.
 /// Nothing happens without a manifest.
 pub fn prune_stale_files() {
+    // Pinga: its folder is put together by hand (no release manifest): nothing is pruned.
+    if PINGA {
+        return;
+    }
     let Some(install_dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_owned)) else {
         return;
     };
@@ -400,6 +408,17 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
 /// Sherex AMD: with `test` (the test channel) the newest release of this edition, test ones
 /// included; Sherex RDNA always looks among its own releases.
 pub fn check(base: &Path, test: bool) -> Result<UpdateInfo> {
+    // Pinga: no update from the Sherex AMD releases (they would replace Pinga's engine with
+    // Sherex's): the version installed is the newest.
+    if PINGA {
+        let _ = (base, test);
+        let mut info = nothing_newer();
+        info.release_name = format!("Pinga {CURRENT_VERSION}");
+        info.release_url = String::new();
+        info.notes = String::new();
+        info.asset_url = None;
+        return Ok(info);
+    }
     let pc = crate::compat::Pc::detect();
     let mut info = if test || rdna_edition() {
         match newest(test) {
@@ -474,6 +493,10 @@ fn from_entry(r: &ReleaseEntry) -> UpdateInfo {
 /// it costs nothing when nothing changed (HTTP 304). When the API refuses, the kept list answers,
 /// with the newer releases of the public release feed (no API, no limit) added to it.
 pub fn list_releases() -> Result<Vec<ReleaseEntry>> {
+    // Pinga: no catalog of Sherex AMD releases.
+    if PINGA {
+        return Ok(Vec::new());
+    }
     let cached = read_list_cache();
     match list_from_api(cached.as_ref()) {
         Ok(list) => Ok(list),
@@ -1175,6 +1198,10 @@ pub fn install_and_restart(
     tag: Option<&str>,
     test: bool,
 ) -> Result<UpdateInfo> {
+    ensure!(
+        !PINGA,
+        "A Pinga não se atualiza pelo GitHub do Sherex AMD: um build novo da Pinga é instalado à mão (veja o LEIA-ME)."
+    );
     let info = match tag {
         Some(tag) => {
             ensure!(

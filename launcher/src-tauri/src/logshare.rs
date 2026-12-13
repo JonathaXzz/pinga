@@ -173,6 +173,8 @@ pub(crate) fn summary(base: &Path, ended: &Ended) -> String {
 
 /// Sends the session log at `path` in the background, when sharing is on and there is a webhook.
 pub fn share(base: PathBuf, share_logs: bool, path: PathBuf, what: String, outcome: String, failed: bool) {
+    // Pinga: the logs stay on this PC (Sherex AMD sent them to its developer's webhook).
+    let share_logs = share_logs && false;
     if !share_logs {
         return;
     }

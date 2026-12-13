@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Sherex AMD",
-  "version": "1.15.28",
-  "identifier": "app.sherex.amd",
+  "productName": "Pinga",
+  "version": "1.0.0",
+  "identifier": "app.pinga.jmxzvk",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -13,7 +13,7 @@
     "windows": [{
       "label": "main",
       "create": false,
-      "title": "Sherex AMD 1.15.28 (base VODKA 0.5.5)",
+      "title": "Pinga 1.0.0 by jmxzvk (Sherex AMD 1.15.28 + VODKA 0.7.0)",
       "decorations": false,
       "width": 1040,
       "height": 700,

@@ -102,7 +102,7 @@ fn vendor_of(gpu: &str, identity: &str) -> &'static str {
 }
 
 #[cfg(windows)]
-fn total_ram_gb() -> f64 {
+pub(crate) fn total_ram_gb() -> f64 {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut status = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
@@ -117,7 +117,7 @@ fn total_ram_gb() -> f64 {
 }
 
 #[cfg(not(windows))]
-fn total_ram_gb() -> f64 {
+pub(crate) fn total_ram_gb() -> f64 {
     0.0
 }
 
@@ -151,7 +151,15 @@ fn parse(text: &str) -> Result<Manifest> {
 }
 
 /// The manifest from GitHub (kept in `base`), else the last one kept, else none.
-pub fn load(base: &Path) -> Option<Manifest> {
+///
+/// Pinga: none. `sherex-compat.json` is the Sherex AMD repository's: it names Sherex releases and
+/// the place Sherex logs go, neither of which is Pinga's.
+pub fn load(_base: &Path) -> Option<Manifest> {
+    None
+}
+
+#[allow(dead_code)]
+fn load_from_sherex(base: &Path) -> Option<Manifest> {
     match fetch() {
         Ok(text) => {
             let manifest = parse(&text).ok()?;
