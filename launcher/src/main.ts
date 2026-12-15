@@ -81,6 +81,7 @@ import type {
 } from './types'
 import { lang, langPref, num, setLangPref, startTranslating, t, tr, type LangPref } from './i18n'
 import './theme.css'
+import pingaLogo from './assets/pinga-logo.png'
 import './style.css'
 import './shell.css'
 
@@ -125,10 +126,6 @@ const TITLE_CASE: Values = {
 }
 
 const MAX_LOG_LINES = 8000
-/** Sherex AMD: the VODKA release this Sherex build's engine is based on. */
-const VODKA_BASE = '0.7.0'
-/** Pinga by jmxzvk: the Sherex AMD release the translator and the launcher come from. */
-const SHEREX_BASE = '1.15.28'
 const app = document.querySelector<HTMLDivElement>('#app')!
 
 /* Application State */
@@ -671,7 +668,7 @@ function getTopbarSubtitle(): string {
   switch (tab) {
     case 'Play':
       return ready
-        ? `Pinga v${boot?.appVersion ?? ''} by jmxzvk · Sherex AMD ${SHEREX_BASE} + VODKA ${VODKA_BASE} · Quick settings save automatically and apply when the game starts.`
+        ? `Pinga v${boot?.appVersion ?? ''} by jmxzvk · Quick settings save automatically and apply when the game starts.`
         : 'Two steps: point Pinga at the game and at vodka.exe. Everything else is set up for you.'
     case 'Setup':
       return 'Checks your PC for the usual causes of crashes and low FPS, and fixes them in one click.'
@@ -1219,6 +1216,26 @@ function renderQuickGraphicsInner(): string {
         'Draws at a lower resolution and upscales the picture.',
         renderSegmentedHtml('setting', 'upscaler', up, segmentedTitleControls.upscaler) +
           renderUpscalerModeSelectHtml('quick-upscaler-mode', up === 'off'),
+      )}
+      ${row(
+        t('FSR upscaler', 'FSR do upscaler'),
+        t(
+          'FSR 4.1 looks best; FSR 3.1 costs less; DittoSR (install it in Runtimes) is the lightest. The game starts with this one; F10 > FSR upscaler switches it live. Frame generation is always AMD FSR (DittoSR has none of its own).',
+          'O FSR 4.1 tem a melhor imagem; o FSR 3.1 pesa menos; o DittoSR (instale em Runtimes) é o mais leve. O jogo começa com este; no F10 > Upscaler do FSR dá para trocar na hora. A geração de quadros é sempre o FSR da AMD (o DittoSR não tem frame gen próprio).',
+        ),
+        renderSegmentedHtml(
+          'option',
+          'fsrUpscaler',
+          config.launch.fsrUpscaler === '3' || config.launch.fsrUpscaler === 'ditto' ? config.launch.fsrUpscaler : '4',
+          [
+            { value: '4', label: 'FSR 4.1' },
+            { value: '3', label: 'FSR 3.1' },
+            { value: 'ditto', label: 'DittoSR' },
+          ],
+        ) +
+          (config.launch.fsrUpscaler === 'ditto' && packages.some(pkg => pkg.id === 'dittosr' && pkg.status === 'Missing')
+            ? `<p class="runtime-files-note">${esc(t('DittoSR is not installed: FSR 4.1 upscales until it is (Runtimes).', 'O DittoSR não está instalado: o FSR 4.1 continua até você instalar (Runtimes).'))}</p>`
+            : ''),
       )}
       ${row(
         'Frame generation',
@@ -1948,7 +1965,7 @@ function renderAppearanceSection(): string {
             <div class="setting-label-row">
               <span class="setting-label">Color Theme</span>
             </div>
-            <p class="setting-desc">Applies to the VODKA launcher and all in-game overlays (F9 performance HUD, F10 menu, pipeline progress). Default: Ember.</p>
+            <p class="setting-desc">Applies to the Pinga launcher and all in-game overlays (F9 performance HUD, F10 menu, pipeline progress). Default: Pinga.</p>
           </div>
           <div class="setting-control-cell">
             <div class="theme-presets-inline">${chips}</div>
@@ -2297,7 +2314,7 @@ function drawSettingsTabContent(): void {
         <h3 class="adv-section-title">Paths &amp; Driver Profile</h3>
         <div class="flat-rows">
           ${gameTabPathKeys.map(renderPathSettingRow).join('')}
-          <div class="setting-row">
+          <div class="setting-row" style="display:none" aria-hidden="true">
             <div class="setting-info">
               <div class="setting-label-row">
                 <span class="setting-label">NVIDIA Driver Shader Profile</span>
@@ -4377,7 +4394,7 @@ function drawUpdateUi(): void {
       )
     } else {
       railBtn.textContent = 'Procurar atualização'
-      railBtn.title = `Sherex AMD v${version} · base VODKA ${VODKA_BASE}: procura versão nova no GitHub`
+      railBtn.title = `Pinga v${version}`
     }
   }
   const auto = el<HTMLInputElement>('rail-auto-update')
@@ -4860,7 +4877,7 @@ function drawVerChip(): void {
     subText = t('Up to date', 'Atualizado')
     statusText = t('You have the newest version of your channel.', 'Você está na versão mais nova do seu canal.')
   } else {
-    subText = `VODKA ${VODKA_BASE}`
+    subText = 'by jmxzvk'
     statusText = t('Updates are checked on GitHub every 10 minutes.', 'As atualizações são procuradas no GitHub a cada 10 minutos.')
   }
   if (sub) sub.textContent = subText
@@ -4886,12 +4903,12 @@ async function checkForUpdates(manual: boolean): Promise<void> {
       setNotice(
         info.recommended
           ? t(
-              `Pinga v${info.currentVersion} (Sherex AMD ${SHEREX_BASE} + VODKA ${VODKA_BASE}) · the version installed by hand.`,
-              `Pinga v${info.currentVersion} (Sherex AMD ${SHEREX_BASE} + VODKA ${VODKA_BASE}) · versão instalada à mão.`,
+              `Pinga v${info.currentVersion} · the version installed by hand.`,
+              `Pinga v${info.currentVersion} · versão instalada à mão.`,
             )
           : t(
-              `Pinga v${info.currentVersion} (Sherex AMD ${SHEREX_BASE} + VODKA ${VODKA_BASE}) · the version installed by hand.`,
-              `Pinga v${info.currentVersion} (Sherex AMD ${SHEREX_BASE} + VODKA ${VODKA_BASE}) · versão instalada à mão.`,
+              `Pinga v${info.currentVersion} · the version installed by hand.`,
+              `Pinga v${info.currentVersion} · versão instalada à mão.`,
             ),
       )
     }
@@ -5423,9 +5440,12 @@ function mountShell(): void {
 
       <div class="shell">
         <aside class="rail" aria-label="Launcher navigation">
-          <div class="wordmark" data-tauri-drag-region aria-label="Pinga by jmxzvk, Sherex AMD ${SHEREX_BASE} + VODKA ${VODKA_BASE}">
-            <span class="wordmark-name" data-tauri-drag-region>PINGA</span>
-            <span class="wordmark-by" data-tauri-drag-region>by jmxzvk · Sherex ${SHEREX_BASE} + VODKA ${VODKA_BASE}</span>
+          <div class="wordmark" data-tauri-drag-region aria-label="Pinga by jmxzvk">
+            <img class="wordmark-logo" src="${pingaLogo}" alt="" draggable="false" data-tauri-drag-region aria-hidden="true">
+            <span class="wordmark-text" data-tauri-drag-region>
+              <span class="wordmark-name" data-tauri-drag-region>PINGA</span>
+              <span class="wordmark-by" data-tauri-drag-region>by jmxzvk · v${esc(boot?.appVersion || '')}</span>
+            </span>
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Primary views">
             ${TABS.map(
@@ -5445,10 +5465,6 @@ function mountShell(): void {
           </nav>
           <div class="rail-footer">
             <div class="rail-links">
-              <button type="button" class="rail-link fluxer" data-action="open-link" data-link="fluxer" title="Join the VODKA server on Fluxer">
-                <span class="rail-link-icon">${icons.chat}</span>
-                <span class="rail-link-text"><strong>Join Fluxer</strong><small>VODKA community</small></span>
-              </button>
             </div>
             <div class="ver-wrap" id="rail-update" data-no-i18n>
               <button type="button" class="ver-chip" id="ver-chip" data-action="toggle-ver-pop" aria-haspopup="dialog" aria-expanded="false">
@@ -5463,7 +5479,7 @@ function mountShell(): void {
                 <div class="ver-pop-head">
                   <span class="ver-pop-kicker">Pinga by jmxzvk</span>
                   <strong class="ver-pop-ver">v${esc(boot?.appVersion || '')}</strong>
-                  <span class="ver-pop-base">${esc(t('base', 'base'))} Sherex AMD ${SHEREX_BASE} + VODKA ${VODKA_BASE}</span>
+                  <span class="ver-pop-base">${esc(t('Made for AMD Radeon cards', 'Feito para placas AMD Radeon'))}</span>
                 </div>
                 <p class="ver-pop-status" id="ver-pop-status"></p>
                 <div style="display:none" aria-hidden="true">
@@ -5541,7 +5557,7 @@ function mountShell(): void {
                 <h1 class="page-title" id="topbar-title">Play</h1>
                 <p class="page-meta" id="topbar-meta"></p>
               </header>
-              <div class="update-banner" id="update-banner" role="region" aria-label="VODKA update" hidden></div>
+              <div class="update-banner" id="update-banner" role="region" aria-label="Pinga update" hidden></div>
               <div class="notice" id="notice" role="status" hidden></div>
               <div id="pane" role="tabpanel"></div>
             </div>

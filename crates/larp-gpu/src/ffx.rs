@@ -45,6 +45,12 @@ pub const DISPATCH_FRAMEGENERATION_PREPARE_CAMERAINFO: u64 = 0x0002_000A;
 pub const QUERY_FRAMEGENERATION_GPU_MEMORY_USAGE: u64 = 0x0002_0007;
 pub const DISPATCH_FRAMEGENERATION_PREPARE_V2: u64 = 0x0002_000C;
 pub const CREATE_FRAMEGENERATION_VERSION: u64 = 0x0002_000E;
+/// Pinga 1.4.4 (vodka-rdna 1.3.1): the frame generation swap chain
+/// (`ffx_api_framegeneration_dx12.h`): wrapping a swap chain, its version,
+/// and waiting for its presents.
+pub const CREATE_FGSWAPCHAIN_WRAP_DX12: u64 = 0x0003_0001;
+pub const DISPATCH_FGSWAPCHAIN_WAIT_FOR_PRESENTS_DX12: u64 = 0x0003_0007;
+pub const CREATE_FGSWAPCHAIN_VERSION_DX12: u64 = 0x0003_000B;
 
 /// `FfxApiResourceState`: the state a resource named in a description is
 /// in, and is left in, around the call that records with it.
@@ -254,6 +260,74 @@ pub fn api() -> Option<&'static Api> {
     API.get()
 }
 
+/// DittoSR (Vancete/DittoSR, MIT): a temporal upscaler that is a FidelityFX
+/// API provider of its own, the five calls of AMD's runtime in its
+/// `amd_fidelityfx_dx12.dll`. With `LARP_DITTOSR_PATH` naming that DLL's
+/// folder (the launcher's `dittosr` runtime, when its option is on), FSR
+/// upscaling ([`crate::fsr`]) makes, runs and destroys its contexts through
+/// it ([`upscale_api`]); frame generation stays on AMD's runtime. Loaded at
+/// the first ask, once the host device is made; `None` when unset or not
+/// loaded (the line says why).
+static DITTOSR: OnceLock<Option<Api>> = OnceLock::new();
+
+/// DittoSR's calls, if `LARP_DITTOSR_PATH` names it and it loaded.
+pub fn dittosr() -> Option<&'static Api> {
+    DITTOSR.get_or_init(load_dittosr).as_ref()
+}
+
+/// The calls FSR upscaling goes through: DittoSR's ([`dittosr`]), else
+/// AMD's runtime ([`api`]).
+pub fn upscale_api() -> Option<&'static Api> {
+    dittosr().or_else(api)
+}
+
+fn load_dittosr() -> Option<Api> {
+    let folder = std::env::var("LARP_DITTOSR_PATH").ok().filter(|p| !p.trim().is_empty())?;
+    crate::host::host()?;
+    let path = format!(r"{}\amd_fidelityfx_dx12.dll", folder.trim().trim_end_matches(['\\', '/']));
+    match load_api(&path) {
+        Ok(api) => {
+            tracing::info!(path = %path, "upscaler: DittoSR makes the FSR upscaler's contexts (LARP_DITTOSR_PATH); frame generation stays on AMD's runtime");
+            Some(api)
+        }
+        Err(why) => {
+            tracing::warn!(path = %path, "upscaler: DittoSR not loaded ({why}); AMD's FSR upscales");
+            None
+        }
+    }
+}
+
+/// The five calls of a FidelityFX API library at `path`, loaded with its
+/// own folder searched first.
+fn load_api(path: &str) -> Result<Api, String> {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+    let w = wide(path);
+    // SAFETY: a terminated path. The altered search finds what the library
+    // loads from its own folder.
+    let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+    if module.is_null() {
+        return Err(format!("no library at {path}"));
+    }
+    let module = module as usize;
+    let (create, destroy, configure, query, dispatch) = (
+        export(module, c"ffxCreateContext")?,
+        export(module, c"ffxDestroyContext")?,
+        export(module, c"ffxConfigure")?,
+        export(module, c"ffxQuery")?,
+        export(module, c"ffxDispatch")?,
+    );
+    // SAFETY: the library's exports, of these signatures (`ffx_api.h`).
+    Ok(unsafe {
+        Api {
+            create: std::mem::transmute::<usize, Create>(create),
+            destroy: std::mem::transmute::<usize, Destroy>(destroy),
+            configure: std::mem::transmute::<usize, Configure>(configure),
+            query: std::mem::transmute::<usize, Query>(query),
+            dispatch: std::mem::transmute::<usize, Dispatch>(dispatch),
+        }
+    })
+}
+
 /// Whether the host device is removed. The runtime is then not called: its
 /// frame generation makes objects of the device, which a removed device
 /// does not make, and calls them through the null it was given (an access
@@ -322,9 +396,9 @@ pub fn versions(create_desc_type: u64) -> Vec<(u64, String)> {
         .collect()
 }
 
-/// The version a made context runs, as the runtime names it.
-pub fn provider(context: &mut Context) -> Option<String> {
-    let api = api()?;
+/// The version a made context runs, as the library that made it (`api`)
+/// names it.
+pub fn provider(api: &Api, context: &mut Context) -> Option<String> {
     let mut q = ProviderVersion { header: Header::new(QUERY_GET_PROVIDER_VERSION), id: 0, name: std::ptr::null() };
     // SAFETY: a context the runtime made; it writes the name's pointer.
     if unsafe { (api.query)(context, &mut q.header) } != OK || q.name.is_null() {
@@ -343,38 +417,15 @@ pub fn prepare() -> Result<String, String> {
 }
 
 fn load() -> Result<String, String> {
-    use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
     crate::host::host().ok_or("no host D3D12 device")?;
     let folder = std::env::var("LARP_FSR_PATH")
         .ok()
         .filter(|p| !p.trim().is_empty())
         .ok_or("LARP_FSR_PATH unset (the folder of amd_fidelityfx_loader_dx12.dll)")?;
     let path = format!(r"{}\amd_fidelityfx_loader_dx12.dll", folder.trim_end_matches(['\\', '/']));
-    let w = wide(&path);
-    // SAFETY: a terminated path. The altered search finds the effect
-    // libraries the loader loads from its own folder.
-    let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
-    if module.is_null() {
-        return Err(format!("no FidelityFX loader at {path}"));
-    }
-    let module = module as usize;
-    let (create, destroy, configure, query, dispatch) = (
-        export(module, c"ffxCreateContext")?,
-        export(module, c"ffxDestroyContext")?,
-        export(module, c"ffxConfigure")?,
-        export(module, c"ffxQuery")?,
-        export(module, c"ffxDispatch")?,
-    );
-    // SAFETY: the loader's exports, of these signatures (`ffx_api.h`).
-    let api = unsafe {
-        Api {
-            create: std::mem::transmute::<usize, Create>(create),
-            destroy: std::mem::transmute::<usize, Destroy>(destroy),
-            configure: std::mem::transmute::<usize, Configure>(configure),
-            query: std::mem::transmute::<usize, Query>(query),
-            dispatch: std::mem::transmute::<usize, Dispatch>(dispatch),
-        }
-    };
+    // The altered search finds the effect libraries the loader loads from
+    // its own folder.
+    let api = load_api(&path).map_err(|why| format!("no FidelityFX loader: {why}"))?;
     let _ = API.set(api);
     let names = |kind| {
         let v: Vec<String> = versions(kind).into_iter().map(|(_, name)| name).collect();

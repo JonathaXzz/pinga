@@ -847,6 +847,16 @@ impl Shader {
         // validator compares the flags with what the code uses).
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
+            // What `bitcode::opt::FMAD` leaves exact: `SV_Position`, clip and
+            // cull distances, `SV_Depth*` (DXIL semantic kinds 3, 6, 7, 17-19).
+            let strict: Vec<u32> = self
+                .outputs
+                .iter()
+                .enumerate()
+                .filter(|(_, el)| matches!(el.kind, 3 | 6 | 7 | 17 | 18 | 19))
+                .map(|(id, _)| id as u32)
+                .collect();
+            self.m.set_strict_outputs(strict);
             self.m.optimise(passes);
             let used = self.m.usage();
             for (flag, used) in [

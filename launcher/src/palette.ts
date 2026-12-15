@@ -38,8 +38,8 @@ export const PALETTE_PRESETS: PalettePreset[] = [
   {
     id: 'ember',
     backendPreset: 'ember',
-    name: 'Ember',
-    tagline: 'Dark volcanic charcoal & orange',
+    name: 'Pinga',
+    tagline: 'Preto e o vermelho da logo',
     scheme: 'dark',
     tokens: {
       bg: '#0c0b0a',
@@ -51,8 +51,8 @@ export const PALETTE_PRESETS: PalettePreset[] = [
       fg: '#f5f2ee',
       'fg-muted': '#a89f96',
       'fg-subtle': '#736a62',
-      accent: '#f97316',
-      'accent-fg': '#140900',
+      accent: '#f10000',
+      'accent-fg': '#ffffff',
       ok: '#4ade80',
       warn: '#fbbf24',
       danger: '#f87171',
@@ -271,5 +271,5 @@ export function formatCssTokensSnippet(theme: Theme): string {
   const active = getPreset(detectActivePreset(theme))
   const resolved = resolveEffectiveTokens(theme)
   const lines = THEME_TOKENS.map(({ key }) => `  --${key}: ${resolved[key]};`)
-  return `/* VODKA Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
+  return `/* Pinga Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
 }

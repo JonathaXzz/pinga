@@ -144,9 +144,28 @@ select:disabled {
 
 .wordmark {
   display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px 26px;
+}
+
+/* Pinga 1.4.3: the Pinga logo (white P in a red rounded square). */
+.wordmark-logo {
+  flex: none;
+  display: block;
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  user-select: none;
+  filter: drop-shadow(0 6px 14px color-mix(in srgb, var(--accent) 35%, transparent));
+}
+
+.wordmark-text {
+  display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 4px 10px 26px;
+  min-width: 0;
 }
 
 .wordmark-name {
@@ -1372,6 +1391,7 @@ select:disabled {
     font-size: 15px;
   }
 
+  .wordmark-text,
   .wordmark-by,
   .nav-label,
   .nav-meta,

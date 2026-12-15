@@ -61,8 +61,11 @@ export interface LaunchOptions {
   vramSaver: boolean
   /** Sherex AMD: keeps LARP_ALIAS_OVERLAP_LIMIT on a card under 10 GB (no sparkles on water, more VRAM). */
   waterFix: boolean
+  discordPresence: boolean
   /** Sherex AMD: a picture of another aspect than the monitor's: 'stretch', 'crop' or 'bars'. */
   fillScreen: string
+  /** Pinga: the FSR upscaler version, "4" or "3" (frame generation is FSR 3.1.6 either way). */
+  fsrUpscaler: string
 }
 
 export interface Theme {

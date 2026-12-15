@@ -136,30 +136,56 @@ struct Api {
     xell_sleep_mode: unsafe extern "C" fn(Handle, *const SleepParams) -> i32,
     xell_sleep: unsafe extern "C" fn(Handle, u32) -> i32,
     xell_marker: unsafe extern "C" fn(Handle, u32, u32) -> i32,
+    /// Pinga 1.4.4: Intel's swap chain and XeLL go when another generator is
+    /// chosen in the menu ([`destroy`]).
+    destroy: unsafe extern "C" fn(Handle) -> i32,
+    xell_destroy: unsafe extern "C" fn(Handle) -> i32,
 }
 
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static VERSION: OnceLock<String> = OnceLock::new();
 
-/// The multiplier asked for (`LARP_XESS_FG` or `settings.ini` `frame_generator = xess`:
-/// 2 to 4; anything else: off).
+/// The multiplier asked for (2 to 4; anything else: off): the menu's
+/// (`settings.ini` `frame_generator = xess`, or the F10 menu at any time:
+/// Pinga 1.4.4 makes the swap chain anew for it, `crate::host`), or
+/// `LARP_XESS_FG` while no generator was named there.
 fn asked() -> u32 {
-    static ASKED: OnceLock<u32> = OnceLock::new();
-    *ASKED.get_or_init(|| match std::env::var("LARP_XESS_FG") {
-        Ok(v) if !v.trim().is_empty() => v
-            .trim()
-            .trim_end_matches(['x', 'X'])
-            .parse()
-            .ok()
-            .filter(|n| (2..=4).contains(n))
-            .unwrap_or(0),
+    static ENV: OnceLock<Option<u32>> = OnceLock::new();
+    let env = *ENV.get_or_init(|| match std::env::var("LARP_XESS_FG") {
+        Ok(v) if !v.trim().is_empty() => {
+            Some(v.trim().trim_end_matches(['x', 'X']).parse().ok().filter(|n| (2..=4).contains(n)).unwrap_or(0))
+        }
+        _ => None,
+    });
+    match env {
+        Some(n) if crate::dlssfg::asked_generator() == 0 => n,
         _ => crate::dlssfg::asked_xess_multiplier(),
-    })
+    }
 }
 
-/// XeSS frame generation is asked for in this run (the upscaler dispatch then gathers its inputs).
+/// XeSS frame generation is asked for now (the upscaler dispatch then gathers its inputs).
 pub(crate) fn on() -> bool {
     asked() > 0
+}
+
+/// Pinga 1.4.4: XeSS frame generation is asked for and Intel's libraries
+/// load: the swap chain is to be Intel's (`crate::host`).
+pub(crate) fn wanted() -> bool {
+    on() && api().is_some()
+}
+
+/// Pinga 1.4.4: Intel's swap chain goes (another generator was chosen in the
+/// menu), once the layer holds no reference of its own to it.
+pub(crate) fn destroy() {
+    let taken = held().take();
+    PRESENTS.store(false, Release);
+    SHOWN_EACH.store(0, Relaxed);
+    CAPPED_TO.store(0, Relaxed);
+    let Some(r) = taken else { return };
+    let Some(api) = api() else { return };
+    // SAFETY: the contexts [`swap_chain`] made, used by nothing after this.
+    let (fg, xell) = unsafe { ((api.destroy)(r.fg), (api.xell_destroy)(r.xell)) };
+    tracing::info!(fg, xell, "XeSS frame generation: Intel's swap chain is gone; another generator presents");
 }
 
 /// Intel's swap chain presents in this run (made at the swap chain's creation). Read without [`RUNNING`]'s lock: the
@@ -256,6 +282,8 @@ fn load() -> Result<Api, String> {
         xell_sleep_mode: f!(xell, c"xellSetSleepMode"),
         xell_sleep: f!(xell, c"xellSleep"),
         xell_marker: f!(xell, c"xellAddMarkerData"),
+        destroy: f!(fg, c"xefgSwapChainDestroy"),
+        xell_destroy: f!(xell, c"xellDestroyContext"),
     })
 }
 

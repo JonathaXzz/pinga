@@ -897,6 +897,14 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
         .map(|shader| shader.hash.as_str())
 }
 
+/// Pinga: the hashes of `this` pipeline's shaders, for a refusal's log line.
+pub(crate) fn shader_hashes(this: This) -> String {
+    if this.is_null() {
+        return "none".to_owned();
+    }
+    pipeline(this).shaders.iter().map(|s| s.hash.as_str()).collect::<Vec<_>>().join(",")
+}
+
 pub(crate) fn is_skipped(this: This) -> bool {
     !this.is_null() && skipped_shader(&pipeline(this).shaders).is_some()
 }

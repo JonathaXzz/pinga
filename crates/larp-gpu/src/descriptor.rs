@@ -544,6 +544,12 @@ struct Views {
     shapes: usize,
     /// Table entries that have no resource to release them, oldest first.
     ownerless: std::collections::VecDeque<(u32, u32)>,
+    /// Entries of [`Views::ownerless`] the title asked for again since they
+    /// were last at its front: the next time they reach it they go to its
+    /// back instead of being freed (a view still in use is not the oldest;
+    /// Clancy 1.8.3 `a9bd049`: driving back into a place seen long ago, its
+    /// slots read as no view).
+    asked_again: std::collections::BTreeSet<u32>,
 }
 
 /// Bound constant and placed views that do not fit in a compact record.
@@ -558,6 +564,7 @@ static VIEWS: std::sync::Mutex<Views> = std::sync::Mutex::new(Views {
     free: Vec::new(),
     shapes: 0,
     ownerless: std::collections::VecDeque::new(),
+    asked_again: std::collections::BTreeSet::new(),
 });
 const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
 
@@ -898,7 +905,13 @@ impl Views {
 
     fn entry_kept(&mut self, view: View, cap: usize) -> [u32; 2] {
         let i = match self.index.get(&view) {
-            Some(&i) => i,
+            Some(&i) => {
+                if cap != 0 && matches!(view, View::Constant(..) | View::Placed(..)) {
+                    // Asked for again: kept past its turn once.
+                    self.asked_again.insert(i);
+                }
+                i
+            }
             None => {
                 let i = match self.free.pop() {
                     Some(i) => {
@@ -917,9 +930,16 @@ impl Views {
                 self.index.insert(view, i);
                 if ownerless {
                     self.ownerless.push_back((i, self.list[i as usize].1));
-                    if self.ownerless.len() > cap
+                    // Each entry goes back at most once a turn (its mark is
+                    // taken), so this ends within one pass over the entries.
+                    while self.ownerless.len() > cap
                         && let Some((old, generation)) = self.ownerless.pop_front()
                     {
+                        let live = self.list.get(old as usize).is_some_and(|e| e.1 == generation);
+                        if self.asked_again.remove(&old) && live {
+                            self.ownerless.push_back((old, generation));
+                            continue;
+                        }
                         self.free_ownerless(old, generation);
                     }
                 }
@@ -2155,6 +2175,7 @@ mod placed_view_tests {
             free: Default::default(),
             shapes: 0,
             ownerless: Default::default(),
+            asked_again: Default::default(),
         }
     }
 
@@ -2188,7 +2209,7 @@ mod placed_view_tests {
         let b = View::Constant(32, 16);
         let c = View::Constant(48, 16);
         let first = views.entry_kept(a.clone(), 1);
-        assert_eq!(views.entry_kept(a.clone(), 1), first);
+        assert_eq!(views.index.get(&a), Some(&first[0]));
         views.entry_kept(b.clone(), 1);
         let third = views.entry_kept(c, 1);
         assert_eq!(views.list.len(), 2);
@@ -2196,5 +2217,23 @@ mod placed_view_tests {
         assert!(!views.index.contains_key(&a) && !views.index.contains_key(&b));
         assert_eq!(first[0], third[0]);
         assert_ne!(first[1], third[1]);
+    }
+
+    #[test]
+    fn an_ownerless_view_asked_for_again_outlives_its_turn_once() {
+        let mut v = empty_views();
+        let view = |n: u64| View::Constant(n << 8, 256);
+        let kept = |v: &Views, n: u64| v.index.contains_key(&view(n));
+        let one = v.entry_kept(view(1), 2);
+        v.entry_kept(view(2), 2);
+        // 1 asked for again (the same entry): when 3 comes, 2 goes in its place.
+        assert_eq!(v.entry_kept(view(1), 2), one);
+        v.entry_kept(view(3), 2);
+        assert!(kept(&v, 1) && !kept(&v, 2) && kept(&v, 3));
+        // It went behind 3; not asked again since, it goes at its next turn.
+        v.entry_kept(view(4), 2);
+        assert!(kept(&v, 1) && !kept(&v, 3) && kept(&v, 4));
+        v.entry_kept(view(5), 2);
+        assert!(!kept(&v, 1) && kept(&v, 4) && kept(&v, 5));
     }
 }

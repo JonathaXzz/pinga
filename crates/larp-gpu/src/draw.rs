@@ -7676,6 +7676,40 @@ impl State {
         out
     }
 
+    /// Pinga 1.4.4 (vodka-rdna 1.3.1, from larp-amd): before a draw into a
+    /// texture the title presents, with frame generation on, the colour
+    /// without the interface is copied in front of its interface composite
+    /// (`crate::hudless`), so the generated frames leave the HUD out.
+    fn before_shown_target(&self, list: &HostList, triangle: bool) {
+        let (has_depth, target) = if self.pending_replay {
+            if !self.targets_set {
+                return;
+            }
+            let has_depth = self
+                .depth_view
+                .is_some_and(|r| crate::resource::host_resource(r.resource).is_some());
+            let &[record] = self.target_views.as_slice() else {
+                return;
+            };
+            (has_depth, record.resource)
+        } else {
+            let &[target] = self.targets.as_slice() else {
+                return;
+            };
+            (self.depth != 0, target as This)
+        };
+        if has_depth {
+            return;
+        }
+        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+            return;
+        };
+        if p.compute || p.mesh {
+            return;
+        }
+        crate::hudless::before_target_draw(list, target, p, triangle);
+    }
+
     pub(crate) fn draw(
         &mut self,
         list: &HostList,
@@ -7689,6 +7723,9 @@ impl State {
         }
         #[cfg(feature = "diagnostics")]
         self.trace("draw", vertices, first);
+        if crate::hudless::wanted() {
+            self.before_shown_target(list, vertices == 3 && instances == 1);
+        }
         let ready = self.prepare(list, false);
         // Zero-GS rectangle pipelines expand counts `3 -> 6` directly into a
         // triangle list without VB expansion; GS rectangle pipelines draw the
@@ -7880,6 +7917,9 @@ impl State {
         if lost {
             once!("rectangles: indexed ones not drawn");
         }
+        if crate::hudless::wanted() {
+            self.before_shown_target(list, false);
+        }
         let ran = !lost && self.prepare(list, !expand_rects);
         if ran {
             #[cfg(feature = "diagnostics")]
@@ -7933,6 +7973,11 @@ impl State {
     /// record count at `count` if the title gives one: the GPU reads them
     /// from the buffer's host copy, where earlier dispatches may have
     /// written them. False if it cannot run on the host.
+    /// The pipeline bound, for a refusal's log line (Pinga).
+    pub(crate) fn bound_pipeline(&self) -> usize {
+        self.pipeline
+    }
+
     pub(crate) fn execute_indirect(
         &mut self,
         list: &HostList,
@@ -7944,9 +7989,11 @@ impl State {
         if crate::pipeline::is_skipped(self.pipeline as This) {
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
+            note_indirect_why("skipped (LARP_SKIP_PIPELINES)");
             return false;
         }
         if crate::pipeline::is_builder(self.pipeline as This) {
+            note_indirect_why("a structure builder's pipeline");
             return false;
         }
         const DRAW: u32 = 0;
@@ -7958,12 +8005,16 @@ impl State {
             return true;
         }
         #[cfg(feature = "diagnostics")]
-        let why = |what: &str| crate::pipeline::note_why(format!("indirect kind {kind}: {what}"));
+        let why = |what: &str| {
+            note_indirect_why(what);
+            crate::pipeline::note_why(format!("indirect kind {kind}: {what}"))
+        };
         #[cfg(not(feature = "diagnostics"))]
-        let why = |_: &str| {};
+        let why = |what: &str| note_indirect_why(what);
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
+            note_indirect_why("no host pipeline (being made, or refused by the driver)");
             return false;
         };
         // Indirect rectangles (the title's tiled lighting, 256
@@ -9632,4 +9683,22 @@ mod lasts_tests {
         assert_eq!(pool.len(), 0);
         assert_eq!(pool.bytes(), 0);
     }
+}
+
+thread_local! {
+    /// Pinga: why the last indirect execution on this thread could not run on the host, for the
+    /// once-per-signature warning (`crate::list`): set only on a refusal.
+    static INDIRECT_WHY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+fn note_indirect_why(what: &str) {
+    INDIRECT_WHY.with_borrow_mut(|w| {
+        w.clear();
+        w.push_str(what);
+    });
+}
+
+/// The reason [`State::execute_indirect`] last refused on this thread (empty: none noted).
+pub(crate) fn take_indirect_why() -> String {
+    INDIRECT_WHY.with_borrow_mut(std::mem::take)
 }

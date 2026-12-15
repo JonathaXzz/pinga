@@ -888,16 +888,16 @@
   "pt": "Telas principais"
  },
  {
-  "en": "Join the VODKA server on Fluxer",
-  "pt": "Entre no servidor VODKA no Fluxer"
+  "en": "Join the Pinga server on Fluxer",
+  "pt": "Entre no servidor Pinga no Fluxer"
  },
  {
   "en": "Downloads new Sherex AMD versions from GitHub and installs them on its own (your settings, saves and cache are kept). Off: only notifies.",
   "pt": "Baixa do GitHub e instala sozinho as versões novas do Sherex AMD (suas configurações, saves e cache ficam). Desligado: só avisa."
  },
  {
-  "en": "VODKA update",
-  "pt": "Atualização do VODKA"
+  "en": "Pinga update",
+  "pt": "Atualização do Pinga"
  },
  {
   "en": "Show details",
@@ -1148,8 +1148,8 @@
   "pt": "Jogo"
  },
  {
-  "en": "VODKA Core (vodka.exe)",
-  "pt": "Núcleo VODKA (vodka.exe)"
+  "en": "Pinga Core (vodka.exe)",
+  "pt": "Núcleo Pinga (vodka.exe)"
  },
  {
   "en": "Path to vodka.exe",
@@ -1416,8 +1416,8 @@
   "pt": "Desligado: o controle (Xbox/XInput) fica com o slot do jogador e funciona no jogo, não só no F10. Ligue para jogar no teclado e mouse."
  },
  {
-  "en": "Deferred lists (VODKA 0.5.0)",
-  "pt": "Listas diferidas (VODKA 0.5.0)"
+  "en": "Deferred lists",
+  "pt": "Listas diferidas"
  },
  {
   "en": "Translates command lists on their own threads: this is where the 0.5.0 CPU gain comes from. CPU only. Turn off if you notice stutter or drops.",
@@ -2196,8 +2196,8 @@
   "pt": "Tema de cores"
  },
  {
-  "en": "Applies to the VODKA launcher and all in-game overlays (F9 performance HUD, F10 menu, pipeline progress). Default: Ember.",
-  "pt": "Vale para o launcher VODKA e todas as sobreposições no jogo (HUD de desempenho F9, menu F10, progresso de pipelines). Padrão: Ember."
+  "en": "Applies to the Pinga launcher and all in-game overlays (F9 performance HUD, F10 menu, pipeline progress). Default: Pinga.",
+  "pt": "Vale para o launcher Pinga e todas as sobreposições no jogo (HUD de desempenho F9, menu F10, progresso de pipelines). Padrão: Pinga."
  },
  {
   "en": "Fine-tune individual background, surface, text, and accent colors for both launcher and overlays.",
@@ -2580,8 +2580,8 @@
   "pt": "Vindo do LarpCity?"
  },
  {
-  "en": "Bring your story saves over. Your current VODKA saves are backed up first, never deleted.",
-  "pt": "Traga seus saves da história. Os saves atuais do VODKA ganham backup antes, nunca são apagados."
+  "en": "Bring your story saves over. Your current Pinga saves are backed up first, never deleted.",
+  "pt": "Traga seus saves da história. Os saves atuais do Pinga ganham backup antes, nunca são apagados."
  },
  {
   "en": "Nothing changes until you press a button.",
@@ -2648,8 +2648,8 @@
   "pt": "Entrar no Fluxer"
  },
  {
-  "en": "VODKA community",
-  "pt": "Comunidade VODKA"
+  "en": "Pinga community",
+  "pt": "Comunidade Pinga"
  },
  {
   "en": "Auto-update",
@@ -3396,8 +3396,8 @@
   "pt": "Escolha uma pasta fora da árvore de código do LARP"
  },
  {
-  "en": "Select the VODKA executable (vodka.exe)",
-  "pt": "Selecione o executável do VODKA (vodka.exe)"
+  "en": "Select the Pinga executable (vodka.exe)",
+  "pt": "Selecione o executável do Pinga (vodka.exe)"
  },
  {
   "en": "That is the launcher itself (vodka-launcher.exe). Select vodka.exe instead.",
@@ -3432,8 +3432,8 @@
   "pt": "Outra instalação ou atualização já está em andamento"
  },
  {
-  "en": "Stop VODKA before installing an update",
-  "pt": "Pare o VODKA antes de instalar uma atualização"
+  "en": "Stop Pinga before installing an update",
+  "pt": "Pare o Pinga antes de instalar uma atualização"
  },
  {
   "en": "Creating the save library",
@@ -3504,8 +3504,8 @@
   "pt": "O executável do LARP precisa de uma pasta pai"
  },
  {
-  "en": "VODKA Executable is set to vodka-launcher.exe (the launcher itself). Select vodka.exe in Settings -> Game & Paths.",
-  "pt": "O Executável do VODKA está definido como vodka-launcher.exe (o próprio launcher). Selecione o vodka.exe em Configurações -> Jogo e caminhos."
+  "en": "Pinga Executable is set to vodka-launcher.exe (the launcher itself). Select vodka.exe in Settings -> Game & Paths.",
+  "pt": "O Executável do Pinga está definido como vodka-launcher.exe (o próprio launcher). Selecione o vodka.exe em Configurações -> Jogo e caminhos."
  },
  {
   "en": "Creating the shader cache directory",

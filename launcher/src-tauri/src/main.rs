@@ -3,6 +3,7 @@
 mod bindings;
 mod cleanup;
 mod compat;
+mod discord;
 mod config;
 mod crashreport;
 mod hardware;
@@ -301,7 +302,7 @@ async fn install_update(
                 .map_err(|_| anyhow::anyhow!("Another installation or update is already in progress"))?;
             ensure!(
                 !state.runner.busy(),
-                "Stop VODKA before installing an update"
+                "Stop Pinga before installing an update"
             );
             updater::install_and_restart(&app, &state.base, &larp_exe, tag.as_deref(), test.unwrap_or(false))
         })())

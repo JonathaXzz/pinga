@@ -300,7 +300,10 @@ fn held() -> bool {
     let ms = BASE.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
     let last = LAST.swap(now, Ordering::Relaxed);
     let last_ms = LAST_MS.swap(ms, Ordering::Relaxed);
-    if last == u64::MAX || (now > last.saturating_add(HOLD_GAP) && ms.saturating_sub(last_ms) >= HOLD_GAP_MS) {
+    let loaded_now = LOADED.load(Ordering::Relaxed);
+    let loaded_then = LOADED_AT_LAST.swap(loaded_now, Ordering::Relaxed);
+    let gap = now > last.saturating_add(HOLD_GAP) && ms.saturating_sub(last_ms) >= HOLD_GAP_MS;
+    if last == u64::MAX || (gap && rearms(loaded_now.saturating_sub(loaded_then), hold_again_builds())) {
         START.store(now, Ordering::Relaxed);
         START_MS.store(ms, Ordering::Relaxed);
     }
@@ -325,9 +328,48 @@ const HOLD_GAP_MS: u64 = 3000;
 /// Sherex AMD: the fewest frames [`held`] holds, however long they take.
 const HOLD_LEAST: u64 = 60;
 
+/// Pinga: bottom levels the title built or rehydrated (its world's loading), counted apart from
+/// the report's counters, which reports reset.
+static LOADED: AtomicU64 = AtomicU64::new(0);
+/// [`LOADED`] at the last frame that traced.
+static LOADED_AT_LAST: AtomicU64 = AtomicU64::new(0);
+
+/// Pinga: the bottom levels built or rehydrated during a stretch without tracing from which
+/// [`held`] holds again (`LARP_RT_HOLD_AGAIN_BUILDS`, 0: after every stretch, as before).
+///
+/// What the hold guards against is the first tracing frames meeting the world's loading. A
+/// pause menu is a stretch without tracing that loads nothing: held back there, the scene came
+/// back from every pause without its traced lighting for up to 10 s (it looked dusty). A
+/// loading screen or a cut that loads an area builds and rehydrates its bottom levels by the
+/// hundreds, and still re-arms it.
+fn hold_again_builds() -> u64 {
+    static N: OnceLock<u64> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LARP_RT_HOLD_AGAIN_BUILDS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(128)
+    })
+}
+
+/// Whether a stretch without tracing in which `loaded` bottom levels were built or rehydrated
+/// re-arms the hold, for a threshold of `least` (0: always).
+fn rearms(loaded: u64, least: u64) -> bool {
+    least == 0 || loaded >= least
+}
+
 #[cfg(test)]
 mod hold_tests {
-    use super::hold_left;
+    use super::{hold_left, rearms};
+
+    #[test]
+    fn a_pause_that_loads_nothing_does_not_hold_again() {
+        // A pause menu: nothing built or rehydrated.
+        assert!(!rearms(0, 128));
+        assert!(!rearms(127, 128));
+        // A loading screen: an area's bottom levels.
+        assert!(rearms(128, 128));
+        assert!(rearms(5_000, 128));
+        // 0: every stretch, as before.
+        assert!(rearms(0, 0));
+    }
 
     #[test]
     fn the_hold_ends_by_frames_or_by_time() {
@@ -3996,6 +4038,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 _ => C_BUILDS,
             };
             C[counter].fetch_add(1, Ordering::Relaxed);
+            if counter == C_BUILDS || counter == C_REHYDRATES {
+                LOADED.fetch_add(1, Ordering::Relaxed);
+            }
             #[cfg(feature = "diagnostics")]
             if job.top {
                 let described = Arc::new(std::mem::take(&mut job.described));
@@ -4929,6 +4974,13 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint4 d3 = src.Load4(at + 48u);
     // Of the flags byte only the four D3D12 instance flags: the title's can hold 0xC0.
     d3.y &= 0x0FFFFFFFu;
+    // Pinga 1.4.4 (the idea from yotikz 2.7): an instance whose 3x4 transform holds an Inf or
+    // a NaN (one the title has not finished writing) gets mask 0: no ray enters it, and AMD's
+    // traversal is never handed boxes that are not finite.
+    uint4 inf = uint4(0x7F800000u, 0x7F800000u, 0x7F800000u, 0x7F800000u);
+    if (any((d0 & inf) == inf) || any((d1 & inf) == inf) || any((d2 & inf) == inf)) {
+        d3.x &= 0x00FFFFFFu;
+    }
     uint2 blas = d3.zw;
     uint copy = 4294967295u;
     if (blas.x != 0u || blas.y != 0u) {

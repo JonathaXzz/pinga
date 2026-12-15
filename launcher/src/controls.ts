@@ -19,7 +19,7 @@ export const pathFields: PathFieldMeta[] = [
   },
   {
     key: 'larpExe',
-    label: 'VODKA Core (vodka.exe)',
+    label: 'Motor do Pinga (vodka.exe)',
     shortLabel: 'vodka.exe',
     ext: 'exe',
     help: 'Path to vodka.exe',
@@ -292,6 +292,12 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'discordPresence',
+    label: 'Presença no Discord',
+    description: 'Mostra "Jogando Grand Theft Auto VI" no seu perfil do Discord, com o tempo de jogo, enquanto o jogo roda. Precisa do Discord aberto no PC. Desligue para não mostrar nada.',
+    control: 'toggle',
+  },
+  {
     key: 'antiLag',
     label: 'AMD Anti-Lag 2',
     description: 'Menos atraso entre o controle ou o mouse e a tela: o driver da AMD segura o jogo logo antes de ler a entrada. Fica de lado com geração de quadros. Precisa do Adrenalin 24 ou mais novo.',
@@ -299,14 +305,14 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'deferLists',
-    label: 'Listas diferidas (VODKA 0.5.0)',
+    label: 'Listas diferidas',
     description: 'Traduz as listas de comando em threads próprias: é de onde vem o ganho de CPU da 0.5.0. Só roda no processador. Desligue se notar travadas ou quedas.',
     control: 'toggle',
   },
   {
     key: 'asyncCompute',
     label: 'Async compute (experimental na AMD)',
-    description: 'Fila de compute assíncrona da VODKA 0.5.0, medida só em NVIDIA. Desligado por padrão na AMD; se ligar e a placa cair (device removed), desligue de novo e reinicie o PC.',
+    description: 'Fila de compute assíncrona do motor, medida só em NVIDIA. Desligado por padrão na AMD; se ligar e a placa cair (device removed), desligue de novo e reinicie o PC.',
     control: 'toggle',
   },
   {
@@ -444,6 +450,7 @@ export const graphicsTabFields: string[] = [
   'antiLag',
   'vramSaver',
   'waterFix',
+  'discordPresence',
   'frame_rate',
   'texture_detail',
   'gamma',
@@ -454,7 +461,7 @@ export const graphicsTabFields: string[] = [
 export const dualsenseFields: string[] = ['keyboardMouse', 'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics']
 
 /** Post-processing & screen effect toggles shown under Graphics.
- *  Sherex AMD: the others (depth of field, vignettes, dark edges, heat haze) depend on VODKA's own
+ *  Sherex AMD: the others (depth of field, vignettes, dark edges, heat haze) depend on Pinga's own
  *  shader translator, which the larp AMD translator replaces, so they are not shown. */
 export const postfxFields: string[] = ['motion_blur']
 

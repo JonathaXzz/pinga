@@ -734,6 +734,52 @@ pub(crate) fn set_amd(on: bool) {
     AMD.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Pinga 1.4.4 (the idea from yotikz 2.7's working_set.rs, written anew): a soft minimum
+/// working set for the process, half the PC's memory between 2 and 8 GiB. When the PC runs
+/// short of memory Windows takes pages from the processes above their minimum first, so the
+/// game's pages are the last to go to the pagefile (the trims that stall a frame on the
+/// disk on a 16 GB PC). Both limits soft: Windows can still go below them when it must.
+/// `LARP_WORKING_SET=0` leaves it as Windows sets it.
+pub fn protect_working_set() {
+    use windows_sys::Win32::System::Memory::{
+        QUOTA_LIMITS_HARDWS_MAX_DISABLE, QUOTA_LIMITS_HARDWS_MIN_DISABLE, SetProcessWorkingSetSizeEx,
+    };
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    if std::env::var("LARP_WORKING_SET").is_ok_and(|v| matches!(v.trim(), "0" | "off")) {
+        tracing::info!("working set: left as Windows sets it (LARP_WORKING_SET=0)");
+        return;
+    }
+    // SAFETY: plain data the call fills in.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: a sized structure.
+    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 || m.ullTotalPhys == 0 {
+        return;
+    }
+    let total = m.ullTotalPhys;
+    let least = (total / 2).clamp(2 << 30, 8 << 30);
+    let most = total.max(least);
+    // SAFETY: this process's pseudo handle and sizes within the PC's memory.
+    let ok = unsafe {
+        SetProcessWorkingSetSizeEx(
+            GetCurrentProcess(),
+            least as usize,
+            most as usize,
+            QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE,
+        )
+    } != 0;
+    if ok {
+        tracing::info!(
+            minimum_mb = least >> 20,
+            ram_mb = total >> 20,
+            "working set: soft minimum set; other processes are trimmed before the game"
+        );
+    } else {
+        tracing::warn!(error = std::io::Error::last_os_error().to_string(), "working set: not set; Windows keeps its own");
+    }
+}
+
 /// Sherex AMD: whether the host device is AMD's under Windows ([`set_amd`]).
 pub(crate) fn amd() -> bool {
     AMD.load(std::sync::atomic::Ordering::Relaxed)
@@ -786,7 +832,12 @@ pub(crate) const OWN_HEAP: usize = 5;
 pub(crate) const PLACED: usize = 6;
 pub(crate) const PLACED_SMALL: usize = 7;
 pub(crate) const PLACED_SMALL_SAVED: usize = 8;
-const COUNTS: usize = 9;
+/// Pinga 1.4.2: kept textures a change took back (no read, no upload), and
+/// textures asked for again after they were dropped from the kept side
+/// (read, detiled and uploaded again: what a larger kept side would save).
+pub(crate) const KEPT_TAKEN_BACK: usize = 9;
+pub(crate) const ASKED_AFTER_DROP: usize = 10;
+const COUNTS: usize = 11;
 
 static COUNT: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
@@ -833,7 +884,7 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         "; the card's budget: target {} of a budget of {}{}, the use {} it by {}; by class: {classes} (what no pool names \
          is with the required){heaps}; since the last line: {} of {} looks over the target, {} kept textures dropped for \
          it ({} MB), {} textures placed in a heap made past it, {} given a heap of their own; of {} streamed textures \
-         placed {} on 4 KiB, {} MB less than at 64 KiB",
+         placed {} on 4 KiB, {} MB less than at 64 KiB; kept textures taken back {}, asked for again after a drop {}",
         mb(f.target()),
         mb(f.budget),
         if f.budget < f.system { " (--card-budget)" } else { "" },
@@ -848,6 +899,8 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         c[PLACED],
         c[PLACED_SMALL],
         mb(c[PLACED_SMALL_SAVED]),
+        c[KEPT_TAKEN_BACK],
+        c[ASKED_AFTER_DROP],
     )
 }
 

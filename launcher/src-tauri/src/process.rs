@@ -309,6 +309,8 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DATA_DIR",
     "LARP_DLSS_PATH",
     "LARP_FSR_PATH",
+    "LARP_DITTOSR_PATH",
+    "LARP_FSR_UPSCALER",
     "LARP_XESS_PATH",
     "LARP_STREAMLINE_DIR",
     "LARP_MNK_BINDINGS",
@@ -389,7 +391,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     let paths = &config.paths;
     ensure!(
         !config::is_launcher_exe(&paths.larp_exe),
-        "VODKA Executable is set to vodka-launcher.exe (the launcher itself). Select vodka.exe in Settings -> Game & Paths."
+        "The Pinga engine is set to vodka-launcher.exe (the launcher itself). Select vodka.exe in Settings -> Game & Paths."
     );
     let mut child = command(&paths.larp_exe);
     child.current_dir(root);
@@ -407,6 +409,12 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         }
     }
     child.env("LARP_LOG", "info").env("NO_COLOR", "1");
+    // Pinga: a measuring session's log filter (`PINGA_LARP_LOG`, e.g. the GPU timing report's
+    // `info,larp_gpu::copystat=debug` with a diagnostics build): the game's `LARP_LOG` stays the
+    // launcher's otherwise.
+    if let Some(filter) = std::env::var_os("PINGA_LARP_LOG").filter(|f| !f.is_empty()) {
+        child.env("LARP_LOG", filter);
+    }
     if kind == Kind::Profile {
         return Ok(child);
     }
@@ -470,6 +478,21 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         .env("LARP_DLSS_PATH", dlss_dir)
         .env("LARP_FSR_PATH", fsr_dir)
         .env("LARP_XESS_PATH", &xess_dir);
+    // Pinga 1.4.4: DittoSR's folder whenever its runtime is installed (`dittosr`), so the F10
+    // menu's "FSR upscaler" can pick it at any time; the launcher's choice is the one the run
+    // starts with (`LARP_FSR_UPSCALER`). Frame generation stays on AMD's FSR.
+    let dittosr_dir = root.join("dittosr");
+    if dittosr_dir.join("amd_fidelityfx_dx12.dll").is_file() {
+        child.env("LARP_DITTOSR_PATH", &dittosr_dir);
+    }
+    child.env(
+        "LARP_FSR_UPSCALER",
+        match config.launch.fsr_upscaler.trim() {
+            "3" => "3",
+            "ditto" => "ditto",
+            _ => "4",
+        },
+    );
     if let Some(ref dir) = streamline_dir {
         child.env("LARP_STREAMLINE_DIR", dir);
     }
@@ -601,6 +624,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     sherex_amd_env(&mut child, launch);
     if kind == Kind::Shaders {
+        pinga_prepare_env(&mut child, |key| std::env::var_os(key).is_some());
         return Ok(child);
     }
 
@@ -720,7 +744,7 @@ fn kept_mips_mb(vram: usize) -> &'static str {
 fn sherex_amd_env(child: &mut Command, launch: &config::LaunchOptions) {
     child
         // FSR 4.1.2 (FidelityFX SDK 2.4.0) in place of the FSR 3.1 the runtime picks on an RX 6000.
-        .env("LARP_FSR_VERSION", "4")
+        .env("LARP_FSR_VERSION", if launch.fsr_upscaler.trim() == "3" { "3" } else { "4" })
         .env("LARP_NO_MODS", "1")
         // Sherex AMD: the kept mip textures (a cache on the card): 256 MB tested on 8 GB, 128 MB
         // under 7 GB (6 GB cards), where every MB of the card's memory counts.
@@ -780,11 +804,42 @@ fn sherex_amd_env(child: &mut Command, launch: &config::LaunchOptions) {
 ///
 /// The last three stay the player's to override (they are not the launcher's own keys): one set
 /// in Windows' environment passes through unchanged.
+///
+/// Pinga 1.1 (more speed than the approved version): on a card of 14 GB or more, VODKA's
+/// `LARP_PLACE_MOVE` too (read-only data the card read in the last frames, spilled to the PC's
+/// memory, moved back onto the card: up to 64 MB a frame, only into the room under the card's
+/// placement line). The Sherex configuration has it off only because the RX 6600 it was tested
+/// on had it off; `LARP_PLACE_MOVE=0` in the player's environment turns it off again.
 fn pinga_env(child: &mut Command, vram: usize, ram_gb: f64) {
     for (key, value) in pinga_values(vram, ram_gb, |key| std::env::var_os(key).is_some()) {
         child.env(key, value);
     }
+    // A launcher key (cleared before a launch, set to 0 by `sherex_amd_env`): the player's own
+    // value is put back.
+    for key in PINGA_PLAYER_LAUNCHER_KEYS {
+        if let Some(value) = std::env::var_os(key) {
+            child.env(key, value);
+        }
+    }
 }
+
+/// Pinga 1.2: the shader preparation (the game closed, the RAM free) compiles with 8 pipeline
+/// workers, the engine's own ceiling on an AMD host (amdxc64 crashed with more at once, larp
+/// #208), not the 4 the 16 GB profile keeps for play: about twice as fast after a translator
+/// change. The engine's memory watch still slows the workers when RAM runs low; a player's own
+/// `LARP_PIPELINE_WORKERS` wins.
+fn pinga_prepare_env(child: &mut Command, set_by_player: impl Fn(&str) -> bool) {
+    if let Some((key, value)) = pinga_prepare_values(set_by_player) {
+        child.env(key, value);
+    }
+}
+
+fn pinga_prepare_values(set_by_player: impl Fn(&str) -> bool) -> Option<(&'static str, &'static str)> {
+    (!set_by_player("LARP_PIPELINE_WORKERS")).then_some(("LARP_PIPELINE_WORKERS", "8"))
+}
+
+/// Pinga: launcher keys of the profile the player's environment still decides.
+const PINGA_PLAYER_LAUNCHER_KEYS: &[&str] = &["LARP_PLACE_MOVE"];
 
 /// Pinga: the profile's keys that stay the player's (not cleared before a launch, see
 /// [`is_managed_larp_env`]): Pinga sets them only when the player's environment has none.
@@ -795,7 +850,16 @@ const PINGA_PLAYER_KEYS: &[&str] = &["LARP_DSTORAGE_RAM_MB", "LARP_ARENA_KEEP", 
 fn pinga_values(vram: usize, ram_gb: f64, set_by_player: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
     let mut values = Vec::new();
     if vram >= 14 << 30 {
+        // Pinga 1.4.3: back to 512 MB of kept mip textures (the approved profile's). 1.4.2 had
+        // 1536 MB after the 1.4.1 session's churn (16 to 27 GB of kept textures dropped every 10
+        // minutes), but the frame rate did not move with it: 29.0 fps (median of the world's 5 s
+        // windows) at 512 MB on 13/12, 29.0 and 29.9 at 1536 MB on 14/12, and 29.3 with the
+        // Pinga V3's 1536 + 512 MB on 14/12, at 13.0 GB in use. The card's memory came down
+        // about 1 GB each step back, which is what the player saw.
         values.push(("LARP_KEPT_MIPS_MB", "512"));
+        if !set_by_player("LARP_PLACE_MOVE") {
+            values.push(("LARP_PLACE_MOVE", "1"));
+        }
     }
     if ram_gb > 0.0 && ram_gb <= 17.0 {
         for (key, value) in [("LARP_DSTORAGE_RAM_MB", "0"), ("LARP_ARENA_KEEP", "64"), ("LARP_PIPELINE_WORKERS", "4")] {
@@ -987,6 +1051,11 @@ impl Runner {
         let runner = self.clone();
         output.message(format!("Starting {}", kind.label()));
         let started = Instant::now();
+        // Pinga: presença no Discord enquanto o jogo roda (opção do launcher).
+        let presence = kind == Kind::Play && config.launch.discord_presence;
+        if presence {
+            crate::discord::start();
+        }
         thread::spawn(move || {
             output.note(format!(
                 "{} • {}",
@@ -1002,6 +1071,9 @@ impl Runner {
                 mark_shaders_prepared(&config, &root);
             }
             output.status.active = false;
+            if presence {
+                crate::discord::stop();
+            }
             let code = result.as_ref().ok().and_then(|report| report.exit.code());
             let message = if active.cancelled {
                 if kind == Kind::Play {
@@ -1296,7 +1368,7 @@ fn diagnose_panic(kind: Kind, code: Option<i32>, panic: &str) -> String {
         at.push('…');
     }
     format!(
-        "{} stopped on an internal VODKA error{code}: {at}. Update VODKA to the latest version; if it still happens, report it on GitHub with your logs (Console → Open Logs Folder).",
+        "{} stopped on an internal Pinga error{code}: {at}. Update Pinga to the latest version; if it still happens, report it on GitHub with your logs (Console → Open Logs Folder).",
         kind.label()
     )
 }
@@ -1467,7 +1539,7 @@ mod tests {
             Some(101),
             "panicked at crates\\larp-shader\\src\\emit\\bitcode\\opt.rs:4211:27:",
         );
-        assert!(text.contains("internal VODKA error (0x00000065)"));
+        assert!(text.contains("internal Pinga error (0x00000065)"));
         assert!(text.contains("opt.rs:4211"));
         assert!(!text.contains("VRAM"));
     }
@@ -1681,16 +1753,29 @@ mod tests {
     #[test]
     fn pinga_takes_the_approved_6800_xt_profile() {
         let gib = 1usize << 30;
-        // RX 6800 XT (16 GB) on 16 GB of RAM (Windows reports ~15.9 GiB): the approved script's values.
+        // RX 6800 XT (16 GB) on 16 GB of RAM (Windows reports ~15.9 GiB): the approved script's values
+        // (1.4.3 is back at its 512 MB of kept mip textures).
         assert_eq!(
             pinga_values(16 * gib, 15.9, |_| false),
-            [("LARP_KEPT_MIPS_MB", "512"), ("LARP_DSTORAGE_RAM_MB", "0"), ("LARP_ARENA_KEEP", "64"), ("LARP_PIPELINE_WORKERS", "4")]
+            [
+                ("LARP_KEPT_MIPS_MB", "512"),
+                ("LARP_PLACE_MOVE", "1"),
+                ("LARP_DSTORAGE_RAM_MB", "0"),
+                ("LARP_ARENA_KEEP", "64"),
+                ("LARP_PIPELINE_WORKERS", "4")
+            ]
         );
         // A player's own value passes through.
         assert_eq!(
-            pinga_values(16 * gib, 15.9, |key| key == "LARP_PIPELINE_WORKERS"),
+            pinga_values(16 * gib, 15.9, |key| key == "LARP_PIPELINE_WORKERS" || key == "LARP_PLACE_MOVE"),
             [("LARP_KEPT_MIPS_MB", "512"), ("LARP_DSTORAGE_RAM_MB", "0"), ("LARP_ARENA_KEEP", "64")]
         );
+        // The preparation compiles with 8 workers, unless the player asked for a count.
+        assert_eq!(pinga_prepare_values(|_| false), Some(("LARP_PIPELINE_WORKERS", "8")));
+        assert_eq!(pinga_prepare_values(|key| key == "LARP_PIPELINE_WORKERS"), None);
+        // The player's place-move value is a launcher key's: it is put back after the profile.
+        assert!(is_managed_larp_env("LARP_PLACE_MOVE"));
+        assert_eq!(PINGA_PLAYER_LAUNCHER_KEYS, ["LARP_PLACE_MOVE"]);
         // An 8 GB card on 32 GB of RAM, or RAM unknown: nothing of it (the Sherex configuration).
         assert!(pinga_values(8 * gib, 32.0, |_| false).is_empty());
         assert!(pinga_values(8 * gib, 0.0, |_| false).is_empty());

@@ -509,13 +509,18 @@ fn handoff(
 
 /// Optional per-submission wall times. Worker activity can overlap every
 /// interval. This cannot by itself attribute time to the GPU or driver.
+/// `LARP_THIN_TRACE_MS`: a submission that waits this long for its lists'
+/// translation is said, with the last list's queue and translation times.
+/// Pinga 1.4.2: 150 ms unless set (0 turns it off). The 1.4.1 session had 51
+/// hitches led by this wait (up to 1.47 s) and nothing said why; the
+/// per-chunk clock reads it costs are a few per list.
 fn trace_us() -> u64 {
     static US: OnceLock<u64> = OnceLock::new();
     *US.get_or_init(|| {
         std::env::var("LARP_THIN_TRACE_MS")
             .ok()
             .and_then(|raw| raw.trim().parse::<u64>().ok())
-            .unwrap_or(0)
+            .unwrap_or(150)
             .saturating_mul(1_000)
     })
 }

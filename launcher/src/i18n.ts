@@ -80,8 +80,8 @@ const patterns: [RegExp, string][] =
         [/^([\d.,]+) lines captured$/, '$1 linhas registradas'],
         [/^([\d.,]+) \/ ([\d.,]+) verified · SHA-256$/, '$1 / $2 verificados · SHA-256'],
         [/^Translating shaders · ([\d.,]+) \/ ([\d.,]+)$/, 'Traduzindo shaders · $1 / $2'],
-        [/^Sherex AMD v([\w.]+) · base VODKA ([\w.]+) · Quick settings save automatically and apply when the game starts\.$/,
-          'Sherex AMD v$1 · base VODKA $2 · As configurações rápidas salvam sozinhas e valem quando o jogo abrir.'],
+        [/^Sherex AMD v([\w.]+) · base Pinga ([\w.]+) · Quick settings save automatically and apply when the game starts\.$/,
+          'Sherex AMD v$1 · base Pinga $2 · As configurações rápidas salvam sozinhas e valem quando o jogo abrir.'],
         ...(ptPatterns as [string, string][]).flatMap(([source, to]): [RegExp, string][] => {
           try {
             return [[new RegExp(source), to]]
