@@ -3,11 +3,13 @@
 mod bindings;
 mod cleanup;
 mod compat;
+mod discord;
 mod config;
 mod crashreport;
 mod hardware;
 mod logshare;
 mod pcsetup;
+mod playtime;
 mod presets;
 mod process;
 mod runtimes;
@@ -70,6 +72,23 @@ fn bootstrap(state: State<'_, Launcher>) -> Bootstrap {
         definitions: settings::definitions(),
         notice,
     }
+}
+
+/// Pinga 1.4.5: horas jogadas e a última sessão (`playtime`).
+#[tauri::command]
+fn play_stats(state: State<'_, Launcher>) -> playtime::Stats {
+    playtime::load(&state.base)
+}
+
+/// Pinga 1.4.5: as configurações gráficas que o jogador guardou (`playtime::Saved`).
+#[tauri::command]
+fn saved_graphics(state: State<'_, Launcher>) -> Option<playtime::Saved> {
+    playtime::saved(&state.base)
+}
+
+#[tauri::command]
+fn save_graphics(state: State<'_, Launcher>, saved: playtime::Saved) -> Reply<playtime::Saved> {
+    reply(playtime::save(&state.base, saved))
 }
 
 /// Sherex AMD: the graphics presets and the one for this PC (`presets`).
@@ -301,7 +320,7 @@ async fn install_update(
                 .map_err(|_| anyhow::anyhow!("Another installation or update is already in progress"))?;
             ensure!(
                 !state.runner.busy(),
-                "Stop VODKA before installing an update"
+                "Stop Pinga before installing an update"
             );
             updater::install_and_restart(&app, &state.base, &larp_exe, tag.as_deref(), test.unwrap_or(false))
         })())
@@ -569,6 +588,9 @@ fn main() {
             open_folder,
             clean_all,
             graphics_presets,
+            play_stats,
+            saved_graphics,
+            save_graphics,
             desktop_shortcut,
             set_desktop_shortcut,
         ])

@@ -296,6 +296,11 @@ pub(crate) struct Module {
     blocks: Vec<Block>,
     mds: Vec<MdDef>,
     named: Vec<(String, Vec<Md>)>,
+    /// Output signature ids whose values must stay exact: `SV_Position`,
+    /// `SV_ClipDistance`, `SV_CullDistance` and `SV_Depth*`. A depth prepass
+    /// and the pass after it draw with `EQUAL` depth tests, so the arithmetic
+    /// behind these outputs is never contracted ([`Self::strict_fp_insts`]).
+    strict_outputs: Vec<u32>,
 }
 
 impl Module {
@@ -429,6 +434,143 @@ impl Module {
         }
     }
 
+    /// The value of an f32 constant; `None` for anything else.
+    pub fn f32_value(&self, v: V) -> Option<f32> {
+        match v {
+            V::Const(i) => match self.consts[i as usize].1 {
+                Const::Float(bits) => Some(f32::from_bits(bits)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Marks the output signature ids whose arithmetic stays exact
+    /// (`strict_outputs`).
+    pub fn set_strict_outputs(&mut self, ids: Vec<u32>) {
+        self.strict_outputs = ids;
+    }
+
+    /// Whether `v` may be an infinity or a NaN: an f32 divide, `exp2`, `log2`
+    /// or `rsqrt` (`dx.op.unary.f32` 21, 23, 25), or a constant that is not
+    /// finite, looked for up to `depth` steps back through negations,
+    /// `fabs`, selects, phis and bit casts. From vodka-rdna 1.4.0
+    /// (`Module::may_be_non_finite`).
+    pub(crate) fn may_be_non_finite(&self, v: V, depth: u32) -> bool {
+        match v {
+            V::Const(_) => self.f32_value(v).is_some_and(|x| !x.is_finite()),
+            V::Inst(idx) => {
+                let inst = &self.insts[idx as usize];
+                match &inst.op {
+                    Op::Bin(Bin::SDiv, _, _) => matches!(self.types[inst.ty.0 as usize], TypeDef::Float),
+                    Op::Call(f, args) => {
+                        if self.funcs[*f as usize].name != "dx.op.unary.f32" {
+                            return false;
+                        }
+                        match args.first().and_then(|&op| self.int_value(op)) {
+                            Some(21 | 23 | 25) => true,
+                            Some(6) if depth > 0 => args.get(1).is_some_and(|&a| self.may_be_non_finite(a, depth - 1)),
+                            _ => false,
+                        }
+                    }
+                    Op::Bin(Bin::Sub, a, b)
+                        if depth > 0
+                            && matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
+                            && self.f32_value(*a) == Some(0.0) =>
+                    {
+                        self.may_be_non_finite(*b, depth - 1)
+                    }
+                    Op::Select(_, t, f) if depth > 0 => {
+                        self.may_be_non_finite(*t, depth - 1) || self.may_be_non_finite(*f, depth - 1)
+                    }
+                    Op::Phi(arms) if depth > 0 => arms.iter().any(|&(a, _)| self.may_be_non_finite(a, depth - 1)),
+                    Op::Cast(Cast::Bitcast, x) if depth > 0 => self.may_be_non_finite(*x, depth - 1),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// The instructions whose float arithmetic stays exact, as the lowering
+    /// wrote it (no [`super::bitcode::opt::FMAD`] contraction):
+    /// - everything the values stored to [`Self::strict_outputs`] are made
+    ///   from, through group-shared memory too;
+    /// - everything an `isSpecialFloat` test or an `fcmp ord`/`uno` reads, so
+    ///   a NaN or infinity test sees what it saw before;
+    /// - f32 divides, and adds, subtracts and multiplies that read a value
+    ///   that may be an infinity or a NaN ([`Self::may_be_non_finite`]).
+    ///
+    /// Ported from vodka-rdna 1.4.0 (`Module::strict_fp_insts`).
+    pub(super) fn strict_fp_insts(&self) -> Vec<bool> {
+        let mut strict = vec![false; self.insts.len()];
+        let mut work: Vec<u32> = Vec::new();
+        let mark = |v: V, strict: &mut [bool], work: &mut Vec<u32>| {
+            if let V::Inst(idx) = v
+                && !strict[idx as usize]
+            {
+                strict[idx as usize] = true;
+                work.push(idx);
+            }
+        };
+        let mut has_stores = false;
+        for blk in &self.blocks {
+            for &i in &blk.body {
+                let inst = &self.insts[i as usize];
+                match &inst.op {
+                    Op::Store(..) => has_stores = true,
+                    Op::Bin(Bin::SDiv, _, _) if matches!(self.types[inst.ty.0 as usize], TypeDef::Float) => {
+                        strict[i as usize] = true;
+                    }
+                    Op::Bin(Bin::Add | Bin::Sub | Bin::Mul, a, b)
+                        if matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
+                            && (self.may_be_non_finite(*a, 2) || self.may_be_non_finite(*b, 2)) =>
+                    {
+                        strict[i as usize] = true;
+                    }
+                    Op::Cmp(p, a, b) if matches!(*p, pred::ORD | pred::UNO) => {
+                        mark(*a, &mut strict, &mut work);
+                        mark(*b, &mut strict, &mut work);
+                    }
+                    Op::Call(f, args) => {
+                        let name = self.funcs[*f as usize].name.as_str();
+                        if !self.strict_outputs.is_empty()
+                            && (name.starts_with("dx.op.storeOutput.") || name.starts_with("dx.op.storeVertexOutput."))
+                            && let Some(&sig_v) = args.get(1)
+                            && let Some(sig_id) = self.int_value(sig_v)
+                            && u32::try_from(sig_id).ok().is_some_and(|id| self.strict_outputs.contains(&id))
+                            && let Some(&val) = args.get(4)
+                        {
+                            mark(val, &mut strict, &mut work);
+                        } else if name.starts_with("dx.op.isSpecialFloat.")
+                            && let Some(&val) = args.get(1)
+                        {
+                            mark(val, &mut strict, &mut work);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // A value read back from group-shared memory may be any value stored
+        // there: the first such read in the cone takes every store's value in.
+        let mut seeded_stores = false;
+        while let Some(i) = work.pop() {
+            if matches!(self.insts[i as usize].op, Op::Load(..)) && has_stores && !seeded_stores {
+                seeded_stores = true;
+                for blk in &self.blocks {
+                    for &s in &blk.body {
+                        if let Op::Store(_, val) = self.insts[s as usize].op {
+                            mark(val, &mut strict, &mut work);
+                        }
+                    }
+                }
+            }
+            for_each_operand(&self.insts[i as usize].op, |v| mark(v, &mut strict, &mut work));
+        }
+        strict
+    }
+
     #[cfg(all(test, windows))]
     pub(super) fn typed_buffer_accesses(&self) -> impl Iterator<Item = (&str, [i64; 2], Option<i64>)> {
         self.insts.iter().filter_map(move |inst| {
@@ -541,6 +683,11 @@ impl Module {
     pub fn new_block(&mut self) -> usize {
         self.blocks.push(Block::default());
         self.blocks.len() - 1
+    }
+
+    /// Instructions made so far (VODKA 0.7.0's, for `LARP_F16_NATIVE`'s count).
+    pub fn inst_count(&self) -> usize {
+        self.insts.len()
     }
 
     pub fn type_of(&self, v: V) -> Ty {

@@ -66,6 +66,8 @@ pub mod xess;
 pub mod xefg;
 mod fsrfg;
 mod fsrmfg;
+mod fgcadence;
+mod hudless;
 pub mod capture;
 pub mod console;
 pub mod copyback;

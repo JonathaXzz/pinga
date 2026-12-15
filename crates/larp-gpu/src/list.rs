@@ -955,11 +955,34 @@ extern "system" fn close(this: This) -> HRESULT {
     }
     S_OK
 }
+/// `LARP_RECORD_PRIORITY` (`crate::perf_flags::record_priority`; Clancy
+/// 1.8.3 `9be9ccf`): a thread that resets a list records the title's frame;
+/// below `HIGHEST` (the title's job threads') it is raised to it. Asked at
+/// every reset, so a priority the title sets again later is raised again;
+/// never lowered.
+fn raise_recording_thread() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    };
+    if !crate::perf_flags::record_priority() {
+        return;
+    }
+    // SAFETY: the pseudo handle of the calling thread.
+    unsafe {
+        let me = GetCurrentThread();
+        let now = GetThreadPriority(me);
+        // `THREAD_PRIORITY_ERROR_RETURN` is `MAXLONG`.
+        if now != i32::MAX && now < THREAD_PRIORITY_HIGHEST {
+            SetThreadPriority(me, THREAD_PRIORITY_HIGHEST);
+        }
+    }
+}
 extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT {
     if allocator.is_null() {
         return E_INVALIDARG;
     }
     larp_tracy::title_thread_name("title: records lists");
+    raise_recording_thread();
     let _zone = larp_tracy::zone!("list: reset");
     // Every submission of the list has run (submissions are waited for).
     // SAFETY: the title passes one of our lists.
@@ -2485,6 +2508,7 @@ extern "system" fn execute_indirect(
     let address = crate::resource::buffer_bytes(arguments).map(|(p, _)| p as u64 + offset);
     let counter = crate::resource::buffer_bytes(count).map(|(p, _)| p as u64 + count_offset);
     let mut ran = false;
+    let _ = crate::draw::take_indirect_why();
     if let ([[kind, ..]], Some(address)) = (args, address)
         && (count.is_null() || counter.is_some())
     {
@@ -2523,12 +2547,18 @@ extern "system" fn execute_indirect(
         SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(key)
     });
     if first {
+        // Pinga: why, and by which shaders (release builds too: once per signature).
+        let why = crate::draw::take_indirect_why();
+        let mut shaders = String::new();
+        with_state(this, |_, s| shaders = crate::pipeline::shader_hashes(s.bound_pipeline() as This));
         tracing::warn!(
             stride,
             ?args,
             max,
             address = ?address.map(|a| format!("{a:#x}")),
             counted = !count.is_null(),
+            why = if why.is_empty() { "the signature or its buffers (not one argument read from a title buffer)" } else { why.as_str() },
+            shaders = %shaders,
             "indirect execution: dropped (said once per signature)"
         );
     }

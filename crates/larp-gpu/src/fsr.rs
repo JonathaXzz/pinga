@@ -24,7 +24,7 @@
 //! it is handed.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::core::Interface;
@@ -138,6 +138,8 @@ pub fn version() -> Option<String> {
 struct Runtime {
     /// One caller at a time (`crate::ffx::Api`).
     context: Mutex<ffx::Context>,
+    /// The calls that made it (AMD's runtime or DittoSR's), which destroy it.
+    api: &'static ffx::Api,
 }
 
 // SAFETY: the runtime's handle, used under its lock.
@@ -147,7 +149,7 @@ unsafe impl Sync for Runtime {}
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        let Some(api) = ffx::api() else { return };
+        let api = self.api;
         let context = self.context.get_mut().unwrap_or_else(|e| e.into_inner());
         // SAFETY: a context the runtime made, used by nothing still to run.
         let result = unsafe { (api.destroy)(context, std::ptr::null()) };
@@ -160,7 +162,34 @@ impl Drop for Runtime {
 
 /// The FSR side of a context the title made: the runtime's, if it made one.
 pub(crate) struct Context {
-    runtime: Option<Arc<Runtime>>,
+    /// Pinga 1.4.4: made again when another provider is asked for ([`Provider`]).
+    runtime: Mutex<Option<Arc<Runtime>>>,
+    /// What the title asked, for that.
+    spec: Option<Spec>,
+    /// The provider the runtime's context was last made (or tried) for.
+    made_for: AtomicU32,
+}
+
+impl Context {
+    /// The runtime's context, made again first where another provider is
+    /// asked for (true: it was, and the history starts anew).
+    fn runtime(&self) -> (Option<Arc<Runtime>>, bool) {
+        let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let wanted = wanted_provider();
+        let mut anew = false;
+        if let Some(spec) = &self.spec
+            && self.made_for.swap(wanted.index(), Relaxed) != wanted.index()
+        {
+            // Tried once for each ask: a refusal keeps the context there is.
+            if let Ok(made) = make(spec, wanted) {
+                tracing::info!(?wanted, "FSR: the upscaler's context made again for the one asked in the menu; history reset");
+                // The old one goes once the lists that hold it have run.
+                *runtime = Some(Arc::new(made));
+                anew = true;
+            }
+        }
+        (runtime.clone(), anew)
+    }
 }
 
 /// Since the start: contexts made and destroyed, and refused.
@@ -211,15 +240,150 @@ fn title_version(desc: *const u8) -> Option<u32> {
     None
 }
 
+/// Pinga 1.4.4: which upscaler answers the title's FSR: AMD's runtime with
+/// FSR 4 or FSR 3.1 picked, or DittoSR (`crate::ffx::dittosr`); chosen in the
+/// F10 menu (`fsr_upscaler`) at any time, else as the launcher said
+/// (`LARP_FSR_UPSCALER`, `LARP_FSR_VERSION`). Another one asked makes the
+/// runtime's context again at the next dispatch, the history reset.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Provider {
+    /// As the launcher said, `LARP_FSR_VERSION` (or the runtime's own pick).
+    Launch,
+    Fsr4,
+    Fsr3,
+    Ditto,
+}
+
+impl Provider {
+    fn index(self) -> u32 {
+        self as u32
+    }
+}
+
+/// The provider last asked for in the menu (1 FSR 4, 2 FSR 3, 3 DittoSR, 0 the launcher's).
+static ASKED_PROVIDER: AtomicU32 = AtomicU32::new(0);
+
+/// Asks for the upscaler that answers the title's FSR (1 FSR 4, 2 FSR 3,
+/// 3 DittoSR; `None`: the launcher's), from any thread at any time; taken at
+/// the next dispatch.
+pub fn ask_provider(which: Option<u32>) {
+    ASKED_PROVIDER.store(
+        match which {
+            Some(n @ 1..=3) => n,
+            _ => 0,
+        },
+        Relaxed,
+    );
+}
+
+/// The launcher's choice: `LARP_FSR_UPSCALER` (`4`, `3`, `ditto`); launchers
+/// before 1.4.4 named DittoSR's folder only when it was chosen.
+fn launch_provider() -> Provider {
+    static AT_LAUNCH: OnceLock<Provider> = OnceLock::new();
+    *AT_LAUNCH.get_or_init(|| {
+        match std::env::var("LARP_FSR_UPSCALER").ok().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("ditto" | "dittosr") => Provider::Ditto,
+            Some("3") => Provider::Fsr3,
+            Some("4") => Provider::Fsr4,
+            Some(_) => Provider::Launch,
+            None if std::env::var("LARP_DITTOSR_PATH").is_ok_and(|p| !p.trim().is_empty()) => Provider::Ditto,
+            None => Provider::Launch,
+        }
+    })
+}
+
+/// The provider asked for now.
+fn wanted_provider() -> Provider {
+    match ASKED_PROVIDER.load(Relaxed) {
+        1 => Provider::Fsr4,
+        2 => Provider::Fsr3,
+        3 => Provider::Ditto,
+        _ => launch_provider(),
+    }
+}
+
+/// The calls a context for `provider` is made through, and whether they are
+/// DittoSR's: AMD's runtime where DittoSR is asked for but not there.
+fn calls_for(provider: Provider) -> Option<(&'static ffx::Api, bool)> {
+    if provider == Provider::Ditto {
+        if let Some(ditto) = ffx::dittosr() {
+            return Some((ditto, true));
+        }
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::warn!(
+                "FSR: DittoSR was asked for, but it is not installed (launcher, Runtimes: DittoSR) or did not load; \
+                 AMD's FSR answers (said once)"
+            );
+        }
+    }
+    ffx::api().map(|api| (api, false))
+}
+
+/// The upscaler version asked of AMD's runtime for `provider` (`4`, `3`,
+/// `4.1.2`, ...), if one is.
+fn version_for(provider: Provider) -> Option<String> {
+    match provider {
+        Provider::Fsr4 => Some("4".to_owned()),
+        Provider::Fsr3 => Some("3".to_owned()),
+        Provider::Ditto => None,
+        Provider::Launch => std::env::var("LARP_FSR_VERSION").ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+    }
+}
+
+/// For the settings menu: which upscaler answers the title's FSR.
+pub fn provider_status() -> String {
+    let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let wanted = wanted_provider();
+    let mut said = match &running {
+        Some(name) => format!("{name} answers the title's FSR."),
+        None => "No FSR context made yet: taken when the FSR upscaler runs.".to_owned(),
+    };
+    if wanted == Provider::Ditto && ffx::dittosr().is_none() {
+        said.push_str(" DittoSR is not installed (launcher, Runtimes: DittoSR).");
+    }
+    said.push_str(" Frame generation stays on AMD's FSR.");
+    said
+}
+
+/// What the title asked of its context, to make the runtime's again for
+/// another provider.
+#[derive(Clone, Copy)]
+struct Spec {
+    flags: u32,
+    max_render: [u32; 2],
+    max_upscale: [u32; 2],
+    version: Option<u32>,
+}
+
 /// The title's `ffxCreateContextDescUpscale` made on the PC runtime: its
 /// flags and sizes, its version description, the host device's backend in
 /// place of its console's, and a message callback of ours (the title gives
 /// none). Returns the context and the runtime's result; a refused context
 /// has no runtime, and its dispatches record nothing.
 pub(crate) fn create(desc: *const u8) -> (Context, u32) {
-    let _zone = larp_tracy::zone!("upscaler: FSR context");
     // SAFETY: the title's description of this type.
     let title = unsafe { desc.cast::<CreateUpscale>().read_unaligned() };
+    let spec = Spec {
+        flags: title.flags,
+        max_render: title.max_render,
+        max_upscale: title.max_upscale,
+        version: title_version(desc),
+    };
+    let provider = wanted_provider();
+    let (runtime, code) = match make(&spec, provider) {
+        Ok(runtime) => (Some(Arc::new(runtime)), ffx::OK),
+        Err(code) => (None, code),
+    };
+    (
+        Context { runtime: Mutex::new(runtime), spec: Some(spec), made_for: AtomicU32::new(provider.index()) },
+        code,
+    )
+}
+
+/// The runtime's context for `spec`, through `provider`.
+fn make(spec: &Spec, provider: Provider) -> Result<Runtime, u32> {
+    let _zone = larp_tracy::zone!("upscaler: FSR context");
     let refused = |why: &str, result: u32| {
         REFUSED.fetch_add(1, Relaxed);
         tracing::error!(
@@ -227,30 +391,31 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
             "FSR: the title's upscaler context was not made: {why}; its dispatches record nothing and the output keeps \
              what it had"
         );
-        (Context { runtime: None }, if result == ffx::OK { ffx::ERROR } else { result })
+        if result == ffx::OK { ffx::ERROR } else { result }
     };
-    let Some(api) = ffx::api() else { return refused("no FidelityFX runtime", ffx::ERROR) };
-    let Some(mut backend) = ffx::backend() else { return refused("no host device", ffx::ERROR) };
-    let version = title_version(desc);
+    let Some((api, dittosr)) = calls_for(provider) else { return Err(refused("no FidelityFX runtime", ffx::ERROR)) };
+    // DittoSR takes the title's description as AMD's runtime does, but not
+    // a pick of one of AMD's providers by id.
+    let Some(mut backend) = ffx::backend() else { return Err(refused("no host device", ffx::ERROR)) };
+    let version = spec.version;
     let mut version_desc = UpscaleVersion { header: Header::new(ffx::CREATE_UPSCALE_VERSION), version: version.unwrap_or(0) };
     // VIctory 8 GB, from the larp AMD channel: `LARP_FSR_VERSION` (`4`, `3`, `4.1.2`, ...) picks
     // the newest upscaler the runtime offers whose name is it or starts with it plus a dot (FSR
     // 4.1.2 on an RX 6600, as our other ports run it), in place of the runtime's own pick.
-    let mut override_desc = std::env::var("LARP_FSR_VERSION")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
+    // Pinga 1.4.4: the menu's choice ([`Provider`]) first.
+    let mut override_desc = version_for(provider)
+        .filter(|_| !dittosr)
         .and_then(|want| {
             let offered = ffx::versions(ffx::CREATE_UPSCALE);
             let found = offered.iter().find(|(_, name)| name == &want || name.starts_with(&format!("{want}.")));
             match found {
                 Some((id, name)) => {
-                    tracing::info!(requested = %want, selected = %name, id = format_args!("{id:#x}"), "FSR: overriding upscaler version (LARP_FSR_VERSION)");
+                    tracing::info!(requested = %want, selected = %name, id = format_args!("{id:#x}"), "FSR: overriding upscaler version");
                     Some(ffx::OverrideVersion { header: Header::new(ffx::OVERRIDE_VERSION), version_id: *id })
                 }
                 None => {
                     let names: Vec<&str> = offered.iter().map(|(_, n)| n.as_str()).collect();
-                    tracing::warn!(requested = %want, offered = ?names, "FSR: LARP_FSR_VERSION names no offered upscaler; the runtime's own pick is made");
+                    tracing::warn!(requested = %want, offered = ?names, "FSR: the version asked names no offered upscaler; the runtime's own pick is made");
                     None
                 }
             }
@@ -265,9 +430,9 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     }
     let mut create = CreateUpscale {
         header: Header { kind: ffx::CREATE_UPSCALE, next: &mut backend.header },
-        flags: title.flags,
-        max_render: title.max_render,
-        max_upscale: title.max_upscale,
+        flags: spec.flags,
+        max_render: spec.max_render,
+        max_upscale: spec.max_upscale,
         message: Some(message as Message),
     };
     let mut context: ffx::Context = std::ptr::null_mut();
@@ -284,20 +449,25 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     let result = unsafe { (api.create)(&mut context, &mut create.header, std::ptr::null()) };
     memory("right after the FSR context is made");
     if result != ffx::OK || context.is_null() {
-        return refused("the runtime refused it", result);
+        return Err(refused("the runtime refused it", result));
     }
     CREATED.fetch_add(1, Relaxed);
-    let running = ffx::provider(&mut context);
+    let running = ffx::provider(api, &mut context).or_else(|| dittosr.then(|| "DittoSR".to_owned()));
+    let running = match (dittosr, running) {
+        (true, Some(name)) if !name.to_ascii_lowercase().contains("ditto") => Some(format!("DittoSR ({name})")),
+        (_, running) => running,
+    };
     tracing::info!(
-        flags = format_args!("{:#x}", title.flags),
-        max_render = format_args!("{}x{}", title.max_render[0], title.max_render[1]),
-        max_upscale = format_args!("{}x{}", title.max_upscale[0], title.max_upscale[1]),
+        flags = format_args!("{:#x}", spec.flags),
+        max_render = format_args!("{}x{}", spec.max_render[0], spec.max_render[1]),
+        max_upscale = format_args!("{}x{}", spec.max_upscale[0], spec.max_upscale[1]),
         headers = version.map_or("none".to_owned(), |v| format!("{}.{}.{}", v >> 22, (v >> 12) & 0x3FF, v & 0xFFF)),
         runs = running.as_deref().unwrap_or("?"),
+        ?provider,
         "FSR: the title's upscaler context made"
     );
     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = running;
-    (Context { runtime: Some(Arc::new(Runtime { context: Mutex::new(context) })) }, ffx::OK)
+    Ok(Runtime { context: Mutex::new(context), api })
 }
 
 /// `ffxQuery` on an FSR context: the jitter phase count, jitter offset and
@@ -306,8 +476,8 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
 /// None: not passed (no runtime context, or another query), for
 /// [`crate::dlss::query`] to answer.
 pub(crate) fn query(ctx: &Context, desc: *mut u8) -> Option<u32> {
-    let runtime = ctx.runtime.as_ref()?;
-    let api = ffx::api()?;
+    let runtime = ctx.runtime.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    let api = runtime.api;
     // SAFETY: the title's description, its header first.
     let kind = unsafe { desc.cast::<Header>().read_unaligned() }.kind;
     let size = match kind {
@@ -363,11 +533,12 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
     let _zone = larp_tracy::zone!("upscaler: FSR dispatch");
     // SAFETY: the title's description of this type.
     let title = unsafe { desc.cast::<DispatchUpscale>().read_unaligned() };
-    let Some(api) = ffx::api() else { return ffx::ERROR };
-    let Some(runtime) = ctx.runtime.clone() else {
+    let (runtime, anew) = ctx.runtime();
+    let Some(runtime) = runtime else {
         SKIPPED.fetch_add(1, Relaxed);
         return ffx::ERROR;
     };
+    let api = runtime.api;
     let mut code = ffx::ERROR;
     let mut ran = false;
     crate::list::with_state(title_list, |list, state| {
@@ -409,7 +580,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             d.sharpness = sharpness;
             // Sherex AMD: the pre-exposure guarded as the DLSS path guards it, and the history
             // reset at the first good frame after a bad one ([`guard_pre_exposure`]).
-            let (pre_exposure, reset) = guard_pre_exposure(d.pre_exposure, d.reset != 0);
+            let (pre_exposure, reset) = guard_pre_exposure(d.pre_exposure, d.reset != 0 || anew);
             d.pre_exposure = pre_exposure;
             d.reset = u8::from(reset);
             history_reset = reset;

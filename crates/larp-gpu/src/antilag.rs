@@ -177,8 +177,11 @@ pub fn tick_begin() {
     if hr != 0 && hr != 1 {
         REFUSED.fetch_add(1, Relaxed);
     }
+    let waited_us = before.elapsed().as_micros() as u64;
     WAITS.fetch_add(1, Relaxed);
-    WAITED_US.fetch_add(before.elapsed().as_micros() as u64, Relaxed);
+    WAITED_US.fetch_add(waited_us, Relaxed);
+    // Pinga 1.4.2: in the hitch line too (it held frames no slot named).
+    crate::host::note_hitch_us(crate::host::HITCH_ANTILAG, waited_us);
 }
 
 /// What Anti-Lag 2 did, for the layer's menu and the log.

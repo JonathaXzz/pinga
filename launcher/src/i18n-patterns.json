@@ -36,12 +36,12 @@
   "$1 arquivo(s) não reconhecido(s) no shader-replace ($2 .dxil externos). Misturar pacotes de shaders de outros forks (Victory, LarpCity etc.) causa pipelines faltando e um mundo 3D preto."
  ],
  [
-  "^(.+?) stopped on an internal VODKA error(.*?): (.+?)\\. Update VODKA to the latest version; if it still happens, report it on GitHub with your logs \\(Console → Open Logs Folder\\)\\.$",
-  "$1 parou num erro interno do VODKA$2: $3. Atualize o VODKA para a versão mais recente; se continuar, reporte no GitHub com seus logs (Console → Abrir pasta de logs)."
+  "^(.+?) stopped on an internal Pinga error(.*?): (.+?)\\. Update Pinga to the latest version; if it still happens, report it on GitHub with your logs \\(Console → Open Logs Folder\\)\\.$",
+  "$1 parou num erro interno do Pinga$2: $3. Atualize o Pinga para a versão mais recente; se continuar, reporte no GitHub com seus logs (Console → Abrir pasta de logs)."
  ],
  [
-  "^(.+?) running: it can swap triggers and bumpers or send each button twice\\. Close it while playing \\(VODKA reads Xbox, PlayStation and most pads directly\\)\\.$",
-  "$1 aberto: ele pode trocar gatilhos e bumpers ou enviar cada botão duas vezes. Feche-o enquanto joga (o VODKA lê controles Xbox, PlayStation e a maioria dos outros diretamente)."
+  "^(.+?) running: it can swap triggers and bumpers or send each button twice\\. Close it while playing \\(Pinga reads Xbox, PlayStation and most pads directly\\)\\.$",
+  "$1 aberto: ele pode trocar gatilhos e bumpers ou enviar cada botão duas vezes. Feche-o enquanto joga (o Pinga lê controles Xbox, PlayStation e a maioria dos outros diretamente)."
  ],
  [
   "^Custom and small \\(up to (.+?) GB; commit limit ~(.+?) GB\\)\\. The game and shader compiler can crash with os error 1455 \\/ 0xC0000409 when commit runs out\\.$",
@@ -52,12 +52,12 @@
   "Gerenciado pelo sistema, mas só $1 GB livres em $2 — o Windows precisa de ~20 GB livres para aumentar o arquivo de paginação, senão o jogo pode crashar com os error 1455."
  ],
  [
-  "^(.+?)\\. VODKA is tuned and tested on NVIDIA only; AMD cards often crash in the shader compiler\\. LarpCity has a separate AMD build\\.$",
-  "$1. O VODKA é ajustado e testado só em NVIDIA; placas AMD costumam crashar no compilador de shaders. O LarpCity tem uma build separada para AMD."
+  "^(.+?)\\. Pinga is tuned and tested on NVIDIA only; AMD cards often crash in the shader compiler\\. LarpCity has a separate AMD build\\.$",
+  "$1. O Pinga é ajustado e testado só em NVIDIA; placas AMD costumam crashar no compilador de shaders. O LarpCity tem uma build separada para AMD."
  ],
  [
-  "^Found (.+?) unrecognized extra file\\(s\\) in shader-replace\\. Clean them so only VODKA's shipped shaders remain\\.$",
-  "$1 arquivo(s) extra(s) não reconhecido(s) no shader-replace. Limpe para ficar só com os shaders que vêm com o VODKA."
+  "^Found (.+?) unrecognized extra file\\(s\\) in shader-replace\\. Clean them so only Pinga's shipped shaders remain\\.$",
+  "$1 arquivo(s) extra(s) não reconhecido(s) no shader-replace. Limpe para ficar só com os shaders que vêm com o Pinga."
  ],
  [
   "^(.+?) stopped on an error the game or a graphics component did not handle \\(0xE06D7363\\): the game said \"(.+?)\"$",
@@ -96,16 +96,16 @@
   "Não foi possível procurar atualizações no GitHub: $1; a página da release: $2"
  ],
  [
-  "^Could not replace (.+?) — close VODKA \\/ the game before updating$",
-  "Não foi possível substituir $1 — feche o VODKA / o jogo antes de atualizar"
+  "^Could not replace (.+?) — close Pinga \\/ the game before updating$",
+  "Não foi possível substituir $1 — feche o Pinga / o jogo antes de atualizar"
  ],
  [
   "^sherex-compat\\.json names a release that is no version: (.+?)$",
   "o sherex-compat.json indica uma release que não é uma versão: $1"
  ],
  [
-  "^Clean \\((.+?) VODKA shader files, no foreign shader packs\\)\\.$",
-  "Limpo ($1 arquivos de shader do VODKA, nenhum pacote de shaders externo)."
+  "^Clean \\((.+?) Pinga shader files, no foreign shader packs\\)\\.$",
+  "Limpo ($1 arquivos de shader do Pinga, nenhum pacote de shaders externo)."
  ],
  [
   "^SHA256SUMS\\.txt did not contain a SHA-256 entry for (.+?)$",
@@ -136,8 +136,8 @@
   "bindings.ini linha $1: KeyboardDriving inválido"
  ],
  [
-  "^(.+?)\\. VODKA is tuned and tested on NVIDIA only\\.$",
-  "$1. O VODKA é ajustado e testado só em NVIDIA."
+  "^(.+?)\\. Pinga is tuned and tested on NVIDIA only\\.$",
+  "$1. O Pinga é ajustado e testado só em NVIDIA."
  ],
  [
   "^SHA-256 mismatch for (.+?)\\. Expected (.+?), received (.+?)$",

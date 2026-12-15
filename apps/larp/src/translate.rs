@@ -300,6 +300,7 @@ pub fn run(
          LDS accesses: {} meetings made, {} left out where no LDS write lies since they met (listed with --list)",
         t.lds_split, t.lds_meetings[0], t.lds_meetings[1]
     );
+    println!("f16          {}", larp_shader::emit::f16native::summary());
     let [_, refused, untranslated] = shader_replace::counts();
     println!(
         "replaced     {} programs by our own code; {refused} replacements refused, {untranslated} for programs that do not translate",

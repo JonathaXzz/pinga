@@ -81,6 +81,7 @@ import type {
 } from './types'
 import { lang, langPref, num, setLangPref, startTranslating, t, tr, type LangPref } from './i18n'
 import './theme.css'
+import pingaLogo from './assets/pinga-logo.png'
 import './style.css'
 import './shell.css'
 
@@ -125,10 +126,6 @@ const TITLE_CASE: Values = {
 }
 
 const MAX_LOG_LINES = 8000
-/** Sherex AMD: the VODKA release this Sherex build's engine is based on. */
-const VODKA_BASE = '0.7.0'
-/** Pinga by jmxzvk: the Sherex AMD release the translator and the launcher come from. */
-const SHEREX_BASE = '1.15.28'
 const app = document.querySelector<HTMLDivElement>('#app')!
 
 /* Application State */
@@ -558,6 +555,8 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
   if (nextValue === 'default') delete values[key]
   else values[key] = nextValue
   pendingSettingWrites[key] = nextValue
+  // Pinga 1.4.5: Native on Series S holds only with an upscaler that answers it.
+  if (key === 'upscaler') dropNativeOnSeriesS()
 
   // Sherex AMD: 3×/4× stay as picked with any generator (the engine makes what the GPU can).
 
@@ -597,6 +596,19 @@ function resetLiveMetrics(kind: ProcessKind): void {
 function ingestLogMetrics(line: LogLine): void {
   const text = line.text
   if (process?.active && process.kind === 'play') {
+    // Pinga 1.4.5: with frame generation the meters say what reaches the screen (XeSS: "pictures
+    // shown"; AMD's swap chain: "showed ... pictures a second"); the "fps" line is the game's own.
+    const shownMatch =
+      text.match(/XeSS frame generation: [\d.]+ presents a second, ([\d.]+) pictures shown/) ??
+      text.match(/AMD's swap chain showed ([\d.]+) pictures a second/)
+    if (shownMatch) {
+      const shown = Number.parseFloat(shownMatch[1])
+      if (Number.isFinite(shown)) {
+        telemetry.shown = shown
+        telemetry.shownAt = Date.now()
+      }
+      updateHeroLiveReadout()
+    }
     const fpsMatch = text.match(/\b(\d+(?:\.\d+)?)\s*fps(?:,\s*(\d+(?:\.\d+)?)\s*ms\/frame)?/i)
     if (fpsMatch) {
       const fps = Number.parseFloat(fpsMatch[1])
@@ -671,7 +683,7 @@ function getTopbarSubtitle(): string {
   switch (tab) {
     case 'Play':
       return ready
-        ? `Pinga v${boot?.appVersion ?? ''} by jmxzvk · Sherex AMD ${SHEREX_BASE} + VODKA ${VODKA_BASE} · Quick settings save automatically and apply when the game starts.`
+        ? `Pinga v${boot?.appVersion ?? ''} by jmxzvk · Quick settings save automatically and apply when the game starts.`
         : 'Two steps: point Pinga at the game and at vodka.exe. Everything else is set up for you.'
     case 'Setup':
       return 'Checks your PC for the usual causes of crashes and low FPS, and fixes them in one click.'
@@ -927,20 +939,27 @@ function renderResolutionSelectHtml(id: string): string {
     </div>`
 }
 
-/** The game asserts at a native render size on Series S, so Native / DLAA is Series X only. */
 function isSeriesS(): boolean {
   return config.launch.console === 'series-s'
 }
 
-/** A setting's choices as this console can take them. */
-function choicesFor(key: string, choices: string[]): string[] {
-  return key === 'upscaler_mode' && isSeriesS() ? choices.filter(c => c !== 'native') : choices
+/** Pinga 1.4.5: the game asserts at a native render size on Series S with its own upscaler; with
+ * DLSS (DLAA) or FSR (Native AA, DittoSR too) the engine enlarges its render pools for the output and
+ * answers it (experimental, up to 1440p; where it cannot, it runs Quality). XeSS and Off cannot. */
+function nativeOnSeriesS(): boolean {
+  const up = String(settingValue('upscaler') ?? 'default').toLowerCase()
+  return up === 'default' || up === 'fsr' || up === 'dlss'
 }
 
-/** On Series S a saved Native / DLAA becomes Quality. */
+/** A setting's choices as this console can take them. */
+function choicesFor(key: string, choices: string[]): string[] {
+  return key === 'upscaler_mode' && isSeriesS() && !nativeOnSeriesS() ? choices.filter(c => c !== 'native') : choices
+}
+
+/** On Series S a saved Native / DLAA becomes Quality where its upscaler cannot answer it. */
 function dropNativeOnSeriesS(): void {
-  if (isSeriesS() && settingValue('upscaler_mode') === 'native') {
-    saveTitleSetting('upscaler_mode', 'quality', 'Upscaler Mode (Native is Series X only)')
+  if (isSeriesS() && !nativeOnSeriesS() && settingValue('upscaler_mode') === 'native') {
+    saveTitleSetting('upscaler_mode', 'quality', t('Upscaler Mode (Native on Series S needs FSR or DLSS)', 'Modo do upscaler (Nativo no Series S precisa de FSR ou DLSS)'))
   }
 }
 
@@ -984,7 +1003,12 @@ function updateHeroLiveReadout(): void {
     elapsedEl.textContent = telemetry.startedAt ? formatDuration(Date.now() - telemetry.startedAt) : '00:00'
   }
   if (fpsEl) {
-    fpsEl.innerHTML = telemetry.fps != null ? `${telemetry.fps.toFixed(1)}<small>fps</small>` : '—'
+    // Pinga 1.4.5: base (the game's frames) and, with frame generation, what the screen shows.
+    const fresh = telemetry.shown != null && telemetry.shownAt != null && Date.now() - telemetry.shownAt < 12_000
+    const shown = fresh && telemetry.fps != null && telemetry.shown! > telemetry.fps * 1.2
+      ? ` <small>· ${telemetry.shown!.toFixed(0)} ${esc(t('on screen', 'na tela'))}</small>`
+      : ''
+    fpsEl.innerHTML = telemetry.fps != null ? `${telemetry.fps.toFixed(1)}<small>fps</small>${shown}` : '—'
   }
   if (msEl) {
     msEl.innerHTML = telemetry.frameMs != null ? `${telemetry.frameMs.toFixed(1)}<small>ms</small>` : '—'
@@ -1221,6 +1245,26 @@ function renderQuickGraphicsInner(): string {
           renderUpscalerModeSelectHtml('quick-upscaler-mode', up === 'off'),
       )}
       ${row(
+        t('FSR upscaler', 'FSR do upscaler'),
+        t(
+          'FSR 4.1 looks best; FSR 3.1 costs less; DittoSR (install it in Runtimes) is the lightest. The game starts with this one; F10 > FSR upscaler switches it live. Frame generation is always AMD FSR (DittoSR has none of its own).',
+          'O FSR 4.1 tem a melhor imagem; o FSR 3.1 pesa menos; o DittoSR (instale em Runtimes) é o mais leve. O jogo começa com este; no F10 > Upscaler do FSR dá para trocar na hora. A geração de quadros é sempre o FSR da AMD (o DittoSR não tem frame gen próprio).',
+        ),
+        renderSegmentedHtml(
+          'option',
+          'fsrUpscaler',
+          config.launch.fsrUpscaler === '3' || config.launch.fsrUpscaler === 'ditto' ? config.launch.fsrUpscaler : '4',
+          [
+            { value: '4', label: 'FSR 4.1' },
+            { value: '3', label: 'FSR 3.1' },
+            { value: 'ditto', label: 'DittoSR' },
+          ],
+        ) +
+          (config.launch.fsrUpscaler === 'ditto' && packages.some(pkg => pkg.id === 'dittosr' && pkg.status === 'Missing')
+            ? `<p class="runtime-files-note">${esc(t('DittoSR is not installed: FSR 4.1 upscales until it is (Runtimes).', 'O DittoSR não está instalado: o FSR 4.1 continua até você instalar (Runtimes).'))}</p>`
+            : ''),
+      )}
+      ${row(
         'Frame generation',
         !fgOff && gen === 'xess' && !isIntelGpu()
           ? t('Intel XeSS makes 2× on NVIDIA/AMD (3×/4× on Intel Arc).', 'O XeSS gera 2× em NVIDIA/AMD (3×/4× nas Intel Arc).')
@@ -1266,6 +1310,91 @@ function presetHint(tier: PresetTier): string {
   }[tier]
 }
 
+/* Pinga 1.4.5: horas jogadas, a última sessão e "Minhas configs" (`playtime.rs`). */
+type PlayStats = { totalSecs: number; sessions: number; lastSecs: number; lastEnd: number; since: number }
+type SavedGraphics = { values: Record<string, string>; console: string; savedAt: number }
+let playStats: PlayStats | null = null
+let savedGraphics: SavedGraphics | null = null
+
+function formatPlayed(secs: number): string {
+  const total = Math.max(0, Math.round(secs / 60))
+  const h = Math.floor(total / 60)
+  const m = total % 60
+  if (h === 0) return `${m} min`
+  return `${h} h ${String(m).padStart(2, '0')} min`
+}
+
+function formatWhen(unix: number): string {
+  if (!unix) return ''
+  const d = new Date(unix * 1000)
+  return d.toLocaleString(t('en-US', 'pt-BR'), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+function refreshPlayStats(): void {
+  void invoke<PlayStats>('play_stats')
+    .then(result => {
+      playStats = result
+      if (tab === 'Play') updateFactsBar()
+    })
+    .catch(() => undefined)
+}
+
+/** The F10 options and console a snapshot holds: every option the launcher writes to settings.ini. */
+function graphicsSnapshot(): SavedGraphics {
+  const snapshot: Record<string, string> = {}
+  for (const def of definitions.values()) {
+    if (!def.launchOnly) snapshot[def.key] = settingValue(def.key)
+  }
+  return { values: snapshot, console: config.launch.console, savedAt: 0 }
+}
+
+function isSavedGraphicsNow(): boolean {
+  if (!savedGraphics) return false
+  if (savedGraphics.console && savedGraphics.console !== config.launch.console) return false
+  return Object.entries(savedGraphics.values).every(([k, v]) => !definitions.has(k) || settingValue(k) === v)
+}
+
+async function saveMyGraphics(): Promise<void> {
+  try {
+    savedGraphics = await invoke<SavedGraphics>('save_graphics', { saved: graphicsSnapshot() })
+    flashSaved(t('Saved · your settings', 'Salvo · suas configs'))
+  } catch (error) {
+    setNotice(error, true)
+  }
+  updateQuickGraphics()
+}
+
+function restoreMyGraphics(): void {
+  const saved = savedGraphics
+  if (!saved) return
+  for (const [k, v] of Object.entries(saved.values)) {
+    if (!definitions.has(k) || settingValue(k) === v) continue
+    if (v === 'default') delete values[k]
+    else values[k] = v
+    pendingSettingWrites[k] = v
+  }
+  void flushSettingWrites(t('Your settings are back', 'Suas configs voltaram'))
+  if (saved.console && saved.console !== config.launch.console) setLaunchOptionValue('console', saved.console)
+  updateQuickGraphics()
+}
+
+function renderMyGraphicsInner(): string {
+  const now = isSavedGraphicsNow()
+  const when = savedGraphics ? formatWhen(savedGraphics.savedAt) : ''
+  const state = !savedGraphics
+    ? t('Save the settings you have now to come back to them after trying a preset.', 'Salve as configs de agora para voltar a elas depois de testar um preset.')
+    : now
+      ? t(`Now: your settings (saved ${when}).`, `Agora: suas configs (salvas em ${when}).`)
+      : t(`Saved ${when}.`, `Salvas em ${when}.`)
+  return `
+    <div class="my-gfx">
+      <strong>${esc(t('My settings', 'Minhas configs'))}</strong>
+      <button type="button" class="btn sm" data-action="save-my-graphics">${esc(savedGraphics ? t('Save current again', 'Salvar as atuais de novo') : t('Save current settings', 'Salvar as configs atuais'))}</button>
+      <button type="button" class="btn sm${savedGraphics && !now ? ' primary' : ''}" data-action="restore-my-graphics"${savedGraphics && !now ? '' : ' disabled'}>${esc(t('Go back to mine', 'Voltar às minhas'))}</button>
+      <span class="my-gfx-state">${esc(state)}</span>
+    </div>`
+}
+
 /** The preset the current F10 values are, or null (custom). The ray-traced options are left out
  * while "Desativar ray tracing" holds them at their lowest. */
 function currentPreset(): PresetTier | null {
@@ -1309,6 +1438,7 @@ function renderPresetInner(): string {
     : t('Now: custom (your own F10 values)', 'Agora: personalizado (seus valores do F10)')
   return `
     <div class="preset-grid">${buttons}</div>
+    ${renderMyGraphicsInner()}
     <p class="preset-state">${esc(state)} · ${esc(
       t(
         'A preset writes its F10 options; you can still change any of them. The recommended one is used for options you never set.',
@@ -1343,7 +1473,23 @@ function renderFactsBarInner(): string {
     <button type="button" class="fact-item clickable" data-tab="Runtimes">
       <span class="dot ${!runtimesChecked ? 'hollow' : rtOk ? 'ok' : 'warn'}"></span>
       <span>${esc(rtLabel)}</span>
-    </button>`
+    </button>${renderPlayTimeFacts()}`
+}
+
+/** Pinga 1.4.5: horas jogadas e a última sessão. */
+function renderPlayTimeFacts(): string {
+  if (!playStats || playStats.sessions === 0) return ''
+  const since = formatWhen(playStats.since).split(/[ ,]+/)[0]
+  const last = playStats.lastSecs ? formatPlayed(playStats.lastSecs) : '—'
+  return `
+    <span class="fact-item" title="${esc(t(`${playStats.sessions} sessions since ${since}`, `${playStats.sessions} sessões desde ${since}`))}">
+      <span class="dot ok"></span>
+      <span>${esc(t(`Played: ${formatPlayed(playStats.totalSecs)}`, `Jogado: ${formatPlayed(playStats.totalSecs)}`))}</span>
+    </span>
+    <span class="fact-item" title="${esc(formatWhen(playStats.lastEnd))}">
+      <span class="dot hollow"></span>
+      <span>${esc(t(`Last session: ${last}`, `Última sessão: ${last}`))}</span>
+    </span>`
 }
 
 function updateFactsBar(): void {
@@ -1948,7 +2094,7 @@ function renderAppearanceSection(): string {
             <div class="setting-label-row">
               <span class="setting-label">Color Theme</span>
             </div>
-            <p class="setting-desc">Applies to the VODKA launcher and all in-game overlays (F9 performance HUD, F10 menu, pipeline progress). Default: Ember.</p>
+            <p class="setting-desc">Applies to the Pinga launcher and all in-game overlays (F9 performance HUD, F10 menu, pipeline progress). Default: Pinga.</p>
           </div>
           <div class="setting-control-cell">
             <div class="theme-presets-inline">${chips}</div>
@@ -2297,7 +2443,7 @@ function drawSettingsTabContent(): void {
         <h3 class="adv-section-title">Paths &amp; Driver Profile</h3>
         <div class="flat-rows">
           ${gameTabPathKeys.map(renderPathSettingRow).join('')}
-          <div class="setting-row">
+          <div class="setting-row" style="display:none" aria-hidden="true">
             <div class="setting-info">
               <div class="setting-label-row">
                 <span class="setting-label">NVIDIA Driver Shader Profile</span>
@@ -4268,6 +4414,12 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       if (tier === 'ultra' || tier === 'alto' || tier === 'medio' || tier === 'baixo') applyPreset(tier)
       break
     }
+    case 'save-my-graphics':
+      await saveMyGraphics()
+      break
+    case 'restore-my-graphics':
+      restoreMyGraphics()
+      break
     case 'open-clean':
       toggleClean(true)
       break
@@ -4377,7 +4529,7 @@ function drawUpdateUi(): void {
       )
     } else {
       railBtn.textContent = 'Procurar atualização'
-      railBtn.title = `Sherex AMD v${version} · base VODKA ${VODKA_BASE}: procura versão nova no GitHub`
+      railBtn.title = `Pinga v${version}`
     }
   }
   const auto = el<HTMLInputElement>('rail-auto-update')
@@ -4860,7 +5012,7 @@ function drawVerChip(): void {
     subText = t('Up to date', 'Atualizado')
     statusText = t('You have the newest version of your channel.', 'Você está na versão mais nova do seu canal.')
   } else {
-    subText = `VODKA ${VODKA_BASE}`
+    subText = 'by jmxzvk'
     statusText = t('Updates are checked on GitHub every 10 minutes.', 'As atualizações são procuradas no GitHub a cada 10 minutos.')
   }
   if (sub) sub.textContent = subText
@@ -4886,12 +5038,12 @@ async function checkForUpdates(manual: boolean): Promise<void> {
       setNotice(
         info.recommended
           ? t(
-              `Pinga v${info.currentVersion} (Sherex AMD ${SHEREX_BASE} + VODKA ${VODKA_BASE}) · the version installed by hand.`,
-              `Pinga v${info.currentVersion} (Sherex AMD ${SHEREX_BASE} + VODKA ${VODKA_BASE}) · versão instalada à mão.`,
+              `Pinga v${info.currentVersion} · the version installed by hand.`,
+              `Pinga v${info.currentVersion} · versão instalada à mão.`,
             )
           : t(
-              `Pinga v${info.currentVersion} (Sherex AMD ${SHEREX_BASE} + VODKA ${VODKA_BASE}) · the version installed by hand.`,
-              `Pinga v${info.currentVersion} (Sherex AMD ${SHEREX_BASE} + VODKA ${VODKA_BASE}) · versão instalada à mão.`,
+              `Pinga v${info.currentVersion} · the version installed by hand.`,
+              `Pinga v${info.currentVersion} · versão instalada à mão.`,
             ),
       )
     }
@@ -5423,9 +5575,12 @@ function mountShell(): void {
 
       <div class="shell">
         <aside class="rail" aria-label="Launcher navigation">
-          <div class="wordmark" data-tauri-drag-region aria-label="Pinga by jmxzvk, Sherex AMD ${SHEREX_BASE} + VODKA ${VODKA_BASE}">
-            <span class="wordmark-name" data-tauri-drag-region>PINGA</span>
-            <span class="wordmark-by" data-tauri-drag-region>by jmxzvk · Sherex ${SHEREX_BASE} + VODKA ${VODKA_BASE}</span>
+          <div class="wordmark" data-tauri-drag-region aria-label="Pinga by jmxzvk">
+            <img class="wordmark-logo" src="${pingaLogo}" alt="" draggable="false" data-tauri-drag-region aria-hidden="true">
+            <span class="wordmark-text" data-tauri-drag-region>
+              <span class="wordmark-name" data-tauri-drag-region>PINGA</span>
+              <span class="wordmark-by" data-tauri-drag-region>by jmxzvk · v${esc(boot?.appVersion || '')}</span>
+            </span>
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Primary views">
             ${TABS.map(
@@ -5445,10 +5600,6 @@ function mountShell(): void {
           </nav>
           <div class="rail-footer">
             <div class="rail-links">
-              <button type="button" class="rail-link fluxer" data-action="open-link" data-link="fluxer" title="Join the VODKA server on Fluxer">
-                <span class="rail-link-icon">${icons.chat}</span>
-                <span class="rail-link-text"><strong>Join Fluxer</strong><small>VODKA community</small></span>
-              </button>
             </div>
             <div class="ver-wrap" id="rail-update" data-no-i18n>
               <button type="button" class="ver-chip" id="ver-chip" data-action="toggle-ver-pop" aria-haspopup="dialog" aria-expanded="false">
@@ -5463,7 +5614,7 @@ function mountShell(): void {
                 <div class="ver-pop-head">
                   <span class="ver-pop-kicker">Pinga by jmxzvk</span>
                   <strong class="ver-pop-ver">v${esc(boot?.appVersion || '')}</strong>
-                  <span class="ver-pop-base">${esc(t('base', 'base'))} Sherex AMD ${SHEREX_BASE} + VODKA ${VODKA_BASE}</span>
+                  <span class="ver-pop-base">${esc(t('Made for AMD Radeon cards', 'Feito para placas AMD Radeon'))}</span>
                 </div>
                 <p class="ver-pop-status" id="ver-pop-status"></p>
                 <div style="display:none" aria-hidden="true">
@@ -5541,7 +5692,7 @@ function mountShell(): void {
                 <h1 class="page-title" id="topbar-title">Play</h1>
                 <p class="page-meta" id="topbar-meta"></p>
               </header>
-              <div class="update-banner" id="update-banner" role="region" aria-label="VODKA update" hidden></div>
+              <div class="update-banner" id="update-banner" role="region" aria-label="Pinga update" hidden></div>
               <div class="notice" id="notice" role="status" hidden></div>
               <div id="pane" role="tabpanel"></div>
             </div>
@@ -5617,7 +5768,10 @@ async function main(): Promise<void> {
         } else {
           setNotice(process.message, process.failed)
         }
-        if (process.kind === 'play') void refreshSettings()
+        if (process.kind === 'play') {
+          void refreshSettings()
+          refreshPlayStats()
+        }
         // Sherex AMD: an automatic update found while something ran goes in now (unless Play
         // follows a preparation: that one starts first, and the update waits for the game).
         if (autoUpdatePending) window.setTimeout(maybeAutoUpdate, 1500)
@@ -5750,6 +5904,13 @@ async function main(): Promise<void> {
   void invoke<NonNullable<typeof graphicsPresets>>('graphics_presets')
     .then(result => {
       graphicsPresets = result
+      if (tab === 'Play') updateQuickGraphics()
+    })
+    .catch(() => undefined)
+  refreshPlayStats()
+  void invoke<SavedGraphics | null>('saved_graphics')
+    .then(result => {
+      savedGraphics = result
       if (tab === 'Play') updateQuickGraphics()
     })
     .catch(() => undefined)

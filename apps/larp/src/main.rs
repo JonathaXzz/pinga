@@ -24,18 +24,157 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 
-/// The process's allocator: mimalloc v3 (3.3.2), whose per-thread heaps
-/// keep the translation workers and the recording threads from queueing on
-/// the system heap's locks. Only Rust's global allocator goes through
-/// mimalloc; the title's CRT `malloc`, `XMemVirtualAlloc`, D3D12 and the
-/// driver keep the system's heaps and `VirtualAlloc`.
+/// The process's allocator ([`Heap`]): mimalloc v3 (3.3.2, tuned by
+/// [`tune_allocator`]) by default; the system heap with
+/// `LARP_ALLOCATOR=system` (Clancy 1.8.3 `3b946c5` measured it on an NVIDIA
+/// PC: frame times the same, 0.7 to 1.0 GB less committed memory; on the
+/// RX 6800 XT the first Pinga 1.4 session prepared each thousand draws 13%
+/// slower with it, so it is a choice, not the default). Only
+/// Rust's global allocator is chosen here; the title's CRT `malloc`,
+/// `XMemVirtualAlloc`, D3D12 and the driver keep the system's heaps and
+/// `VirtualAlloc` either way.
 #[cfg(not(feature = "diagnostics"))]
 #[global_allocator]
-static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static HEAP: Heap = Heap;
 
 #[cfg(feature = "diagnostics")]
 #[global_allocator]
-static HEAP: larp_gpu::Counting<mimalloc::MiMalloc> = larp_gpu::Counting(mimalloc::MiMalloc);
+static HEAP: larp_gpu::Counting<Heap> = larp_gpu::Counting(Heap);
+
+/// The global allocator: mimalloc (as Pinga 1.3 and before), or the system
+/// heap with `LARP_ALLOCATOR=system`. Pinga 1.4 made the system heap the
+/// default (Clancy 3b946c5); its first session prepared each thousand draws
+/// 13% slower (0.93 ms against 0.82), so mimalloc is the default again. The choice is read once, at the first
+/// allocation, before any other thread runs, without allocating
+/// ([`system_heap`]), and never changes after: every block is freed by the
+/// allocator that gave it.
+struct Heap;
+
+/// 0 not read yet, 1 mimalloc, 2 the system heap.
+static HEAP_CHOICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Whether the system heap is the allocator: when `LARP_ALLOCATOR` is
+/// `system` (any case).
+#[inline]
+fn system_heap() -> bool {
+    use std::sync::atomic::Ordering;
+    match HEAP_CHOICE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let system = allocator_asked_is_system();
+            HEAP_CHOICE.store(if system { 2 } else { 1 }, Ordering::Relaxed);
+            system
+        }
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetEnvironmentVariableW(name: *const u16, buffer: *mut u16, size: u32) -> u32;
+}
+
+/// `LARP_ALLOCATOR` read into a buffer on the stack (no allocation: this
+/// runs inside the allocator).
+#[cold]
+#[cfg(windows)]
+fn allocator_asked_is_system() -> bool {
+    const NAME: [u16; 15] = {
+        let bytes = b"LARP_ALLOCATOR\0";
+        let mut name = [0u16; 15];
+        let mut i = 0;
+        while i < bytes.len() {
+            name[i] = bytes[i] as u16;
+            i += 1;
+        }
+        name
+    };
+    let mut value = [0u16; 16];
+    // SAFETY: a NUL-terminated name and a buffer of the length given.
+    let len = unsafe { GetEnvironmentVariableW(NAME.as_ptr(), value.as_mut_ptr(), value.len() as u32) } as usize;
+    is_system_word(value.get(..len).unwrap_or(&[]))
+}
+
+#[cold]
+#[cfg(not(windows))]
+fn allocator_asked_is_system() -> bool {
+    false
+}
+
+/// Whether a UTF-16 value is `system` (any case, spaces around ignored).
+fn is_system_word(value: &[u16]) -> bool {
+    let space = |c: &u16| *c == u16::from(b' ') || *c == u16::from(b'\t');
+    let start = value.iter().position(|c| !space(c)).unwrap_or(value.len());
+    let end = value.iter().rposition(|c| !space(c)).map_or(start, |e| e + 1);
+    let word = &value[start..end.max(start)];
+    word.len() == 6 && word.iter().zip(b"system").all(|(&c, &w)| c < 128 && (c as u8).to_ascii_lowercase() == w)
+}
+
+// SAFETY: each call goes whole to one allocator, the same for the process's
+// life ([`system_heap`]), which upholds `GlobalAlloc`'s contract itself.
+unsafe impl std::alloc::GlobalAlloc for Heap {
+    #[inline]
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        // SAFETY: as the caller's.
+        unsafe { if system_heap() { std::alloc::System.alloc(layout) } else { mimalloc::MiMalloc.alloc(layout) } }
+    }
+
+    #[inline]
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        // SAFETY: as the caller's.
+        unsafe {
+            if system_heap() {
+                std::alloc::System.alloc_zeroed(layout)
+            } else {
+                mimalloc::MiMalloc.alloc_zeroed(layout)
+            }
+        }
+    }
+
+    #[inline]
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        // SAFETY: as the caller's; given by the same allocator.
+        unsafe {
+            if system_heap() {
+                std::alloc::System.dealloc(ptr, layout);
+            } else {
+                mimalloc::MiMalloc.dealloc(ptr, layout);
+            }
+        }
+    }
+
+    #[inline]
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: as the caller's; given by the same allocator.
+        unsafe {
+            if system_heap() {
+                std::alloc::System.realloc(ptr, layout, new_size)
+            } else {
+                mimalloc::MiMalloc.realloc(ptr, layout, new_size)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod heap_tests {
+    use super::is_system_word;
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn only_the_word_system_picks_the_system_heap() {
+        for v in ["system", "System", " SYSTEM ", "\tsystem"] {
+            assert!(is_system_word(&wide(v)), "{v:?}");
+        }
+        for v in ["", "mimalloc", "systems", "sys", "1", "  "] {
+            assert!(!is_system_word(&wide(v)), "{v:?}");
+        }
+    }
+}
 
 /// mimalloc commit tuning, from DarlingLucia `03ad2d8` (on the MiniXS
 /// v2.1 base): purge freed pages after 200 ms instead of v3's 1000 ms and
@@ -219,6 +358,11 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     tune_allocator();
     larp_core::logging::init();
+    tracing::info!(
+        system = system_heap(),
+        "allocator: {} (LARP_ALLOCATOR=system for the system heap)",
+        if system_heap() { "the system heap" } else { "mimalloc" }
+    );
     // The baseline launcher inspects this marker before starting a v3 binary
     // on older CPUs. Leave custom builds targeting a lower baseline alone.
     #[cfg(all(

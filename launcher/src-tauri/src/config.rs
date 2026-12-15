@@ -109,12 +109,18 @@ pub struct LaunchOptions {
     /// coloured sparkles or green patches on water, glass and cars. Off by default; on 8 GB the
     /// streamed textures go a level or two lower to fit. `vram_saver` wins.
     pub water_fix: bool,
+    /// Pinga: "Jogando Grand Theft Auto VI" no Discord enquanto o jogo roda (`discord`).
+    pub discord_presence: bool,
     /// Sherex AMD: how a picture of another aspect than the monitor's fills it: "stretch" (the whole
     /// monitor, `LARP_BORDERLESS_STRETCH=1`; exclusive fullscreen asks the screen to stretch),
     /// "crop" (borderless: enlarged keeping its aspect, the sides past the monitor cut,
     /// `LARP_BORDERLESS_CROP=1`) or "bars" (its aspect, black bars around). "stretch" by default
     /// (since 1.14.28).
     pub fill_screen: String,
+    /// Pinga: the FSR upscaler's version, "4" (FSR 4.1.2, default) or "3" (FSR 3.1.6)
+    /// (`LARP_FSR_VERSION`). Frame generation is FSR 3.1.6 either way: the only frame generation
+    /// the FidelityFX runtime offers an RX 6000.
+    pub fsr_upscaler: String,
 }
 
 /// Sherex AMD: see [`LaunchOptions::sherex_defaults`].
@@ -163,7 +169,9 @@ impl Default for LaunchOptions {
             rt_off: false,
             vram_saver: false,
             water_fix: false,
+            discord_presence: true,
             fill_screen: "stretch".into(),
+            fsr_upscaler: "4".into(),
         }
     }
 }
@@ -458,7 +466,7 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
                     && path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
-                "Select the VODKA executable (vodka.exe)"
+                "Select the Pinga engine (vodka.exe)"
             );
             ensure!(
                 !is_launcher_exe(path),

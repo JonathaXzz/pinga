@@ -2388,6 +2388,20 @@ mod sherex_heap_nonuniform_tests {
 }
 // sherex-key-skip: end
 
+/// `LARP_INTERP_HIGH_HALF` (larp-amd 4.7.3 `interphigh.rs`): a 16-bit pixel
+/// interpolation (`v_interp_p2_f16`) lowered as the instruction says, its
+/// output modifier and clamp applied and its result written into the half
+/// op_sel[3] names. On unless `0`/`off` (the earlier lowering: the low half,
+/// no modifier). Read once; the shader cache keys on the translator's
+/// sources and on this variable.
+pub fn interp_high_half() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_INTERP_HIGH_HALF")
+            .is_ok_and(|v| v.trim() == "0" || v.trim().eq_ignore_ascii_case("off"))
+    })
+}
+
 /// `LARP_COHERENT_VIEWS` (#1119): `1` on, `0` off; unset, on for an AMD
 /// host only (a WGP's two CUs have separate vector caches; NVIDIA's SM does
 /// not, and pays for globally coherent UAVs for nothing). The variable is
@@ -5335,12 +5349,100 @@ impl<'a> Lower<'a> {
         self.f16_bits(f, rtz)
     }
 
+    /// [`Self::f16_narrow`] of a result that is always a half, an infinity or a NaN (the
+    /// minimum or maximum of two halves, clamped or not): no rounding in the short form.
+    fn f16_narrow_exact(&mut self, f: V) -> V {
+        let rtz = self.mode16 == Some(3);
+        self.f16_narrowed(f, rtz, true)
+    }
+
+    /// `f` as an f16 in the low bits, rounded toward zero (`rtz`) or to nearest even:
+    /// [`Self::f16_short`] (19-24 ops, the same bits for every input) when
+    /// `LARP_F16_NATIVE` is live (default), else [`Self::f16_emulated`] (43 ops; Pinga
+    /// by jmxzvk, from VODKA 0.7.0's `f16native`).
+    fn f16_bits(&mut self, f: V, rtz: bool) -> V {
+        self.f16_narrowed(f, rtz, false)
+    }
+
+    fn f16_narrowed(&mut self, f: V, rtz: bool, exact: bool) -> V {
+        let live = super::f16native::f16_native_live();
+        let before = self.s.m.inst_count();
+        let r = if live { self.f16_short(f, rtz, exact) } else { self.f16_emulated(f, rtz) };
+        let ops = (self.s.m.inst_count() - before) as u64;
+        super::f16native::count(live, live && exact, rtz, ops);
+        r
+    }
+
+    /// [`Self::f16_emulated`]'s result by a shorter sequence of operations D3D fixes
+    /// exactly (integers, bit casts, `Round_ne`/`Round_z` to an integer, `fptoui` of an
+    /// integer under 2^11): the normal halves as there; below the smallest normal half
+    /// `fptoui(round(|x| * 2^24))`, the product made exactly by adding 24 to the exponent
+    /// field (an f32 denormal gives a value far under one half: 0, as there); the NaN as
+    /// there. `exact` (the f32 is a half, an infinity or a NaN): no rounding.
+    /// (`super::f16native::model::short` is this, operation for operation.)
+    fn f16_short(&mut self, f: V, rtz: bool, exact: bool) -> V {
+        let c = self.cur;
+        let x = self.as_int(f);
+        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+        let (k13, k16) = (k(self, 13), k(self, 16));
+        let t = self.s.m.bin(c, Bin::LShr, x, k16);
+        let m = k(self, 0x8000);
+        let sign = self.s.m.bin(c, Bin::And, t, m);
+        let m = k(self, 0x7FFF_FFFF);
+        let a = self.s.m.bin(c, Bin::And, x, m);
+        // Normal halves: the exponent rebased, the mantissa rounded (not for exact ones).
+        let bias = k(self, 0x3800_0000);
+        let rebased = self.s.m.bin(c, Bin::Sub, a, bias);
+        let normal = if exact || rtz {
+            self.s.m.bin(c, Bin::LShr, rebased, k13)
+        } else {
+            let one = k(self, 1);
+            let lsb = self.s.m.bin(c, Bin::LShr, rebased, k13);
+            let lsb = self.s.m.bin(c, Bin::And, lsb, one);
+            let half = k(self, 0xFFF);
+            let up = self.s.m.bin(c, Bin::Add, rebased, half);
+            let up = self.s.m.bin(c, Bin::Add, up, lsb);
+            self.s.m.bin(c, Bin::LShr, up, k13)
+        };
+        let inf = k(self, 0x7C00);
+        let over = self.s.m.cmp(c, pred::IUGE, normal, inf);
+        let infinity = k(self, 0x7F80_0000);
+        let normal = if rtz && !exact {
+            // An overflow is the largest half toward zero; an infinity stays one.
+            let big = k(self, 0x7BFF);
+            let normal = self.s.m.select(c, over, big, normal);
+            let is_inf = self.s.m.cmp(c, pred::EQ, a, infinity);
+            self.s.m.select(c, is_inf, inf, normal)
+        } else {
+            // (to nearest an infinity is past the largest half too)
+            self.s.m.select(c, over, inf, normal)
+        };
+        // Below the smallest normal half: |x| * 2^24 (exact: the exponent field moved up by
+        // 24), rounded to an integer, is the half's bits; an f32 denormal gives 0.
+        let scale = k(self, 0x0C00_0000);
+        let scaled = self.s.m.bin(c, Bin::Add, a, scale);
+        let scaled = self.as_float(scaled);
+        let scaled = if exact { scaled } else { self.unary(if rtz { 29 } else { 26 }, scaled) };
+        let den = self.s.m.cast(c, Cast::FpToUi, scaled, self.s.t.i32);
+        let min_normal = k(self, 0x3880_0000);
+        let small = self.s.m.cmp(c, pred::IULT, a, min_normal);
+        let r = self.s.m.select(c, small, den, normal);
+        // NaN: the top of its payload, quieted (as the emulation, as RDNA2 converts).
+        let is_nan = self.s.m.cmp(c, pred::IUGT, a, infinity);
+        let payload = self.s.m.bin(c, Bin::LShr, a, k13);
+        let (low10, quiet) = (k(self, 0x3FF), k(self, 0x7E00));
+        let payload = self.s.m.bin(c, Bin::And, payload, low10);
+        let nan = self.s.m.bin(c, Bin::Or, payload, quiet);
+        let r = self.s.m.select(c, is_nan, nan, r);
+        self.s.m.bin(c, Bin::Or, r, sign)
+    }
+
     /// `f` as an f16 in the low bits, rounded toward zero (`rtz`) or to nearest even, on
     /// the bits: the host's own conversion rounds as it likes (D3D lets `f32tof16` round
     /// toward zero; NVIDIA's, AMD's and WARP's do). f32 denormals read as zero (they round
     /// to a zero either way); an overflow is infinity to nearest, the largest half toward
     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
-    fn f16_bits(&mut self, f: V, rtz: bool) -> V {
+    fn f16_emulated(&mut self, f: V, rtz: bool) -> V {
         let c = self.cur;
         let x = self.as_int(f);
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
@@ -12237,7 +12339,11 @@ impl<'a> Lower<'a> {
                 if v.clamp {
                     f = self.unary(7, f);
                 }
-                self.f16_narrow(f)
+                if super::f16native::EXACT_KINDS.contains(&op) {
+                    self.f16_narrow_exact(f)
+                } else {
+                    self.f16_narrow(f)
+                }
             } else {
                 let k16 = self.s.m.i32(16);
                 let sext = |l: &mut Self, x: V| {
@@ -12968,7 +13074,31 @@ impl<'a> Lower<'a> {
                     let f = half(self, h)?.ok_or("a packed input half no element holds")?;
                     self.as_int(f)
                 } else if f16 {
-                    let f = half(self, h)?.ok_or("a packed input half no element holds")?;
+                    let mut f = half(self, h)?.ok_or("a packed input half no element holds")?;
+                    if interp_high_half()
+                        && let Fields::Valu(v) = &inst.fields
+                        && (v.opsel & 8 != 0 || v.clamp || v.omod != 0)
+                    {
+                        // `LARP_INTERP_HIGH_HALF` (on unless `0`/`off`; larp-amd 4.7.3
+                        // `interphigh.rs`): the output modifier, then clamp, before the one
+                        // rounding to 16 bits; op_sel[3] picks the destination half and the
+                        // other half is kept. Before, the low half was written whatever
+                        // op_sel said, and clamp and the output modifier were dropped. An
+                        // interpolation with none of the three keeps the form below, which
+                        // computes the same (the low half, the high one kept), so programs
+                        // without them translate byte for byte as before.
+                        let (omod, clamp) = (v.omod, v.clamp);
+                        if omod != 0 {
+                            let factor = [1.0f32, 2.0, 4.0, 0.5][usize::from(omod & 3)];
+                            let k = self.s.m.f32(factor.to_bits());
+                            f = self.s.m.bin(c, Bin::Mul, f, k);
+                        }
+                        if clamp {
+                            f = self.unary(7, f);
+                        }
+                        let lo = to_f16(self, f);
+                        return self.write_half(inst, lo, None);
+                    }
                     let lo = to_f16(self, f);
                     self.low_half(inst, reg, lo)
                 } else if matches!(eval, Eval::Mode(1)) {

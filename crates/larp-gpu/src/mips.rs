@@ -1938,7 +1938,14 @@ struct Store {
     looked: Option<u64>,
     /// The kept-side ceiling at that look (zero without a budget).
     limit: u64,
+    /// Pinga 1.4.2: names dropped from the kept side, for the count of those
+    /// asked for again (`crate::cardmem::ASKED_AFTER_DROP`); emptied past
+    /// [`DROPPED_NAMES_MOST`].
+    dropped_names: HashSet<Name>,
 }
+
+/// The dropped names remembered at most (12 bytes each).
+const DROPPED_NAMES_MOST: usize = 1 << 18;
 
 impl Store {
     /// The texture of `name` for a change of a handle of description `key`
@@ -1947,6 +1954,9 @@ impl Store {
     fn find(&mut self, name: Name, key: &[u32; 14], texinfo: usize) -> Option<(Arc<Hosted>, Option<Arc<Hashes>>)> {
         let Some(s) = self.by_name.get_mut(&name) else {
             add(NOT_FOUND, 1);
+            if self.dropped_names.remove(&name) {
+                crate::cardmem::add(crate::cardmem::ASKED_AFTER_DROP, 1);
+            }
             return None;
         };
         if s.key != *key {
@@ -1965,6 +1975,7 @@ impl Store {
             self.kept.remove(&s.since);
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
             add(FROM_KEPT, 1);
+            crate::cardmem::add(crate::cardmem::KEPT_TAKEN_BACK, 1);
         } else {
             add(FROM_SHOWN, 1);
         }
@@ -2101,6 +2112,10 @@ impl Store {
         let s = self.by_name.remove(&name)?;
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
         self.going.push_back((crate::host::started(), frame, s.bytes));
+        if self.dropped_names.len() >= DROPPED_NAMES_MOST {
+            self.dropped_names.clear();
+        }
+        self.dropped_names.insert(name);
         add(DROPPED, 1);
         add(DROPPED_BYTES, s.bytes);
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED, 1);
@@ -2478,14 +2493,14 @@ impl Landing {
 
 /// A loaded handle's upload memory, kept until its upload is on the queue.
 struct Unsent {
-    /// Keeps the memory mapped.
-    _buffer: ID3D12Resource,
+    /// Keeps the memory mapped (a reader of it keeps a clone).
+    buffer: ID3D12Resource,
     /// The mapping's start: the footprints' offsets are from there.
     base: *const u8,
     copies: Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
 }
-// SAFETY: the mapping of a live upload buffer the card only reads; it is
-// read under the handles' lock.
+// SAFETY: the mapping of a live upload buffer the card only reads, written
+// once (the detiling) before it is noted here; a reader keeps the buffer.
 unsafe impl Send for Unsent {}
 
 thread_local! {
@@ -2727,7 +2742,7 @@ fn loaded_detile(texture: usize, shape: &Arc<Shape>, hosted: &Arc<Hosted>, bytes
     }
     let unsent = if let Some(Op::Upload { buffer, copies, .. }) = &d.upload {
         made_ahead(hosted);
-        Some(Unsent { _buffer: buffer.clone(), base: d.base, copies: copies.clone() })
+        Some(Unsent { buffer: buffer.clone(), base: d.base, copies: copies.clone() })
     } else {
         None
     };
@@ -2997,7 +3012,8 @@ pub fn level_image(handle: u64, level: u32) -> Option<CpuImage> {
 fn read_level(handle: u64, level: u32, detail: bool) -> Result<CpuImage, String> {
     let _zone = larp_tracy::zone!("mips: a loaded level's image");
     enum Got {
-        Image(CpuImage),
+        /// Upload memory (kept mapped by its buffer) and where each piece lies there.
+        Upload(ID3D12Resource, usize, Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>, Plan),
         Card(Arc<Hosted>, Plan),
         Wait(Arc<Landing>),
     }
@@ -3033,11 +3049,9 @@ fn read_level(handle: u64, level: u32, detail: bool) -> Result<CpuImage, String>
                     };
                     at.push((sub, f));
                 }
-                // SAFETY: the upload memory's mapping holds each footprint
-                // (the buffer is kept under the lock held here).
-                let bytes = unsafe { tight(u.base, &at, plan.rows, plan.row_bytes) };
-                add(IMAGES_UPLOAD, 1);
-                Ok(Got::Image(plan.image(bytes)))
+                // Read with the lock let go: megabytes of rows held every
+                // other thread's mip call (Clancy 1.8.3 `da609f0`).
+                Ok(Got::Upload(u.buffer.clone(), u.base as usize, at, plan))
             }
             None if l.sent => Ok(Got::Card(hosted, plan)),
             None => Err(unread(NOT_READ, detail, || format!("level {level} of loaded handle {handle:#x} asked for: it had no upload memory"))),
@@ -3045,7 +3059,15 @@ fn read_level(handle: u64, level: u32, detail: bool) -> Result<CpuImage, String>
     });
     let (hosted, plan) = loop {
         match look()? {
-            Got::Image(image) => return Ok(image),
+            Got::Upload(buffer, base, at, plan) => {
+                // SAFETY: the upload memory's mapping holds each footprint,
+                // and `buffer` keeps it mapped through the read; the detiling
+                // wrote it before it was noted, and nothing writes it after.
+                let bytes = unsafe { tight(base as *const u8, &at, plan.rows, plan.row_bytes) };
+                drop(buffer);
+                add(IMAGES_UPLOAD, 1);
+                return Ok(plan.image(bytes));
+            }
             Got::Card(hosted, plan) => break (hosted, plan),
             Got::Wait(landing) => {
                 let began = std::time::Instant::now();

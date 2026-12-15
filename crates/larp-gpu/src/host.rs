@@ -1740,7 +1740,15 @@ pub(crate) const HITCH_REFLEX: usize = 6;
 pub(crate) const HITCH_FRAME_WAIT: usize = 7;
 pub(crate) const HITCH_HEAPFEED: usize = 8;
 pub(crate) const HITCH_PSO_WAIT: usize = 9;
-static HITCH_US: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
+/// Pinga 1.4.2: AMD Anti-Lag 2's wait before the game tick (`crate::antilag`),
+/// which no slot counted: a frame it held long was said with every part small.
+pub(crate) const HITCH_ANTILAG: usize = 10;
+/// Pinga 1.4.2: FSR frame generation's present split in two: the wait for
+/// its presenting side's lock (held by the pacer thread while it shows a
+/// picture) and the swap chain's `Present` calls of either thread.
+pub(crate) const HITCH_FG_LOCK: usize = 11;
+pub(crate) const HITCH_FG_PRESENT: usize = 12;
+static HITCH_US: [std::sync::atomic::AtomicU64; 13] = [const { std::sync::atomic::AtomicU64::new(0) }; 13];
 static HITCH_DRAWN_PREV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[inline]
@@ -2243,6 +2251,7 @@ fn create(usage: HostUse) -> windows::core::Result<Host> {
                 heap_first_lane = larp_shader::emit::heap_first_lane_enabled(),
                 no_live_quads = ?larp_shader::emit::no_live_quads_key(),
                 coherent_views = std::env::var("LARP_COHERENT_VIEWS").unwrap_or_else(|_| "default (on)".into()),
+                f16_native = larp_shader::emit::f16native::f16_native_live(),
                 "AMD host; translator: the larp AMD channel's (VODKA engine + larp AMD translator)"
             );
         }
@@ -2455,6 +2464,9 @@ pub(crate) struct HostList {
     /// What the title's list holds that this host list does not show, as
     /// [`Repeat`] bits; set when a submission takes it ([`HostList::mark`]).
     repeat: std::sync::atomic::AtomicU8,
+    /// Pinga 1.4.4 (vodka-rdna 1.3.1): the hudless copy this list recorded
+    /// (`crate::hudless`), taken at its submission.
+    hudless: std::sync::atomic::AtomicU64,
     /// With [`fill_late`]: fills of this submission done on the card, in its
     /// prelude: the scratch chunk and the offset in it, the host copy and
     /// the offset in its buffer, the bytes.
@@ -7609,6 +7621,7 @@ impl Host {
                 rt_read: std::sync::atomic::AtomicBool::new(false),
                 rt_write: std::sync::atomic::AtomicBool::new(false),
                 repeat: std::sync::atomic::AtomicU8::new(0),
+                hudless: std::sync::atomic::AtomicU64::new(0),
                 card_fills: Mutex::default(),
                 card_declared: Mutex::default(),
                 card_closed: Mutex::default(),
@@ -11131,6 +11144,9 @@ impl Host {
                 // leave are the textures' from here.
                 list.layouts_submitted();
                 lists.push(Some((*list.list).clone()));
+                // Frame generation's colour without the interface: a copy this list recorded
+                // before the title's interface composite is the frame's (`crate::hudless`).
+                crate::hudless::submitted(list.take_hudless());
             }
             if send_title_list && can_append_prelude(unique && fold_barriers, write_mark, separate) && list.pending_close() {
                 title_tail = Some(*list);
@@ -12234,6 +12250,7 @@ impl HostList {
         self.rt_read.store(false, Ordering::Relaxed);
         self.rt_write.store(false, Ordering::Relaxed);
         self.repeat.store(0, Ordering::Relaxed);
+        self.hudless.store(0, Ordering::Relaxed);
         if dirty & DIRTY_CARD_CONSTANTS != 0
             && let Some(c) = self.card_constants.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
         {
@@ -12764,6 +12781,22 @@ impl HostList {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((what, range));
+    }
+
+    /// A hudless copy of the colour without the interface was recorded into the list
+    /// (`crate::hudless` `before_target_draw`): its id, taken at the submission.
+    pub(crate) fn mark_hudless(&self, id: u64) {
+        self.hudless.store(id, Ordering::Relaxed);
+    }
+
+    /// The hudless copy the list recorded, if any.
+    pub(crate) fn hudless(&self) -> u64 {
+        self.hudless.load(Ordering::Relaxed)
+    }
+
+    /// As [`HostList::hudless`], taken.
+    pub(crate) fn take_hudless(&self) -> u64 {
+        self.hudless.swap(0, Ordering::Relaxed)
     }
 
     /// A submission takes this host list for a title list holding `repeat`.
@@ -14687,7 +14720,7 @@ impl Host {
 
 /// The swap chain formats a presented texture can be copied into: its own
 /// family's.
-fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     Some(match format.0 {
         27..=32 => DXGI_FORMAT_R8G8B8A8_UNORM,
         87 | 90 | 91 => DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -14697,13 +14730,32 @@ fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     })
 }
 
-const BUFFERS: u32 = 2;
+/// Pinga 1.4.2: the swap chain's buffers, three and not two (2 to 4 by
+/// `LARP_SWAP_BUFFERS`). With FSR frame generation two pictures go to the
+/// screen for each of the title's (the generated one at the title's present,
+/// its own half a step later from the pacer thread), all on the graphics
+/// queue: with two buffers the next picture's buffer is the one still on
+/// the screen, and that queue, the title's work behind it, waits for the
+/// flip. In the 1.4.1 session of 13/12 (2 h 38, RX 6800 XT, 1080p) the
+/// title's present spent ~33 ms of each frame in frame generation
+/// (`dlssfg_ms`, 366 hitches), Anti-Lag 2 standing aside, and the title fell
+/// from 32 to 26 fps in the same place (~7.2k draws a frame).
+fn own_buffers() -> u32 {
+    static N: OnceLock<u32> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LARP_SWAP_BUFFERS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|n| (2..=4).contains(n))
+            .unwrap_or(3)
+    })
+}
 
 fn buffers() -> u32 {
     if !crate::xefg::on() && crate::streamline::active() {
         crate::streamline::buffers()
     } else {
-        BUFFERS
+        own_buffers()
     }
 }
 
@@ -14760,8 +14812,38 @@ pub(crate) fn present_params() -> (u32, DXGI_PRESENT) {
     (0, present_flags())
 }
 
+/// Pinga 1.4.4: whose swap chain the window has, by the frame generation
+/// asked for: Intel's for XeSS, AMD's for FSR 2x (`crate::fsrfg::wrap`), the
+/// layer's own otherwise (frame generation off, or FSR 3x/4x, whose frames the
+/// layer paces). Taken when the swap chain is made; another one asked in the
+/// menu makes the swap chain anew at the next present ([`Host::present`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SwapKind {
+    Plain,
+    Intel,
+    Amd,
+}
+
+/// The swap chain the frame generation asked for now wants.
+fn wanted_swap_kind() -> SwapKind {
+    if crate::xefg::wanted() {
+        SwapKind::Intel
+    } else if crate::dlssfg::fsr_proxy_wanted() {
+        SwapKind::Amd
+    } else {
+        SwapKind::Plain
+    }
+}
+
+/// Pinga 1.4.4: the swap chain was made anew for another frame generator; the
+/// window keeps the display mode it has.
+static SWAP_REMADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 struct Presenter {
     swap_chain: IDXGISwapChain3,
+    /// What the swap chain was made for ([`wanted_swap_kind`]), whether or
+    /// not that one could be made: the same ask does not make it again.
+    kind: SwapKind,
     width: u32,
     height: u32,
     format: DXGI_FORMAT,
@@ -15028,6 +15110,9 @@ impl Meter {
                     frame_wait_ms = format_args!("{:.1}", h_us[HITCH_FRAME_WAIT] as f64 / 1e3),
                     heapfeed_ms = format_args!("{:.1}", h_us[HITCH_HEAPFEED] as f64 / 1e3),
                     pso_wait_ms = format_args!("{:.1}", h_us[HITCH_PSO_WAIT] as f64 / 1e3),
+                    antilag_ms = format_args!("{:.1}", h_us[HITCH_ANTILAG] as f64 / 1e3),
+                    fg_lock_ms = format_args!("{:.1}", h_us[HITCH_FG_LOCK] as f64 / 1e3),
+                    fg_present_ms = format_args!("{:.1}", h_us[HITCH_FG_PRESENT] as f64 / 1e3),
                     copies_ms = format_args!("{:.1}", copies[0] as f64 / 1e3),
                     copies_mb = format_args!("{:.2}", copies[1] as f64 / 1e6),
                     copyback_ms = format_args!("{:.1}", back[0] as f64 / 1e3),
@@ -15454,6 +15539,29 @@ impl Host {
         if WINDOW_LOST.load(Ordering::Acquire) {
             return None;
         }
+        // Pinga 1.4.4: another frame generator chosen in the menu wants
+        // another swap chain (Intel's, AMD's or the layer's): the old one
+        // goes, with everything of ours that names it, and a new one is made
+        // below. A window has one flip-model swap chain at a time.
+        if let Some(old) = presenter.as_ref()
+            && old.kind != wanted_swap_kind()
+        {
+            let (from, to) = (old.kind, wanted_swap_kind());
+            settle_now(WHY_SYNC);
+            invalidate_target_views();
+            crate::dlssfg::before_new_swap_chain();
+            crate::framewarp::before_resize();
+            *EXCLUSIVE_CHAIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            if old.fullscreen {
+                // SAFETY: our swap chain; DXGI releases none in its full-screen state.
+                let _ = unsafe { old.swap_chain.SetFullscreenState(false, None) };
+            }
+            *presenter = None;
+            crate::fsrfg::unwrap_gone();
+            crate::xefg::destroy();
+            SWAP_REMADE.store(true, Ordering::Release);
+            tracing::info!(?from, ?to, "swap chain: made anew for the frame generation chosen in the menu");
+        }
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
                 Ok(p) => Some(p),
@@ -15747,6 +15855,7 @@ impl Host {
             Some(hwnd) => hwnd,
             None => window(width, height)?,
         };
+        let kind = wanted_swap_kind();
         self.log_video_memory("right before the swap chain is made");
         // SAFETY: plain object creation for our window.
         unsafe {
@@ -15809,14 +15918,30 @@ impl Host {
                 Flags: swap_chain_flags().0 as u32,
                 ..Default::default()
             };
-            let swap_chain = if let Some(intel) =
+            let intel = if kind == SwapKind::Intel {
                 crate::xefg::swap_chain(&factory, &self.device, &self.queues[crate::queues::GRAPHICS], hwnd, &desc)
-            {
+            } else {
+                None
+            };
+            let swap_chain = if let Some(intel) = intel {
                 intel
             } else {
-                factory
+                let ours = factory
                     .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                    .cast::<IDXGISwapChain3>()?
+                    .cast::<IDXGISwapChain3>()?;
+                if kind == SwapKind::Amd {
+                    // Pinga 1.4.4 (vodka-rdna 1.3.1): AMD's swap chain presents
+                    // and paces FSR's frames (`crate::fsrfg::wrap`).
+                    match crate::fsrfg::wrap(ours, &self.queues[crate::queues::GRAPHICS]) {
+                        Ok(amd) => amd,
+                        Err(Some(ours)) => ours,
+                        Err(None) => factory
+                            .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
+                            .cast::<IDXGISwapChain3>()?,
+                    }
+                } else {
+                    ours
+                }
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen
@@ -15842,10 +15967,15 @@ impl Host {
             // windowed was requested via settings or LARP_DISPLAY_MODE.
             let asked = DISPLAY_ASKED.load(Ordering::Acquire);
             let env_mode = std::env::var("LARP_DISPLAY_MODE").ok();
-            if exclusive_asked() {
+            let remade = SWAP_REMADE.swap(false, Ordering::AcqRel);
+            if exclusive_asked() && crate::xefg::presents() {
+                tracing::warn!("display mode: exclusive fullscreen is not used with XeSS frame generation; borderless");
+            } else if exclusive_asked() {
                 *EXCLUSIVE_CHAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Chain(swap_chain.clone()));
                 let _ = PostMessageW(Some(hwnd), WM_APP_EXCLUSIVE, WPARAM(1), LPARAM(0));
                 tracing::info!(width, height, "display mode: exclusive fullscreen queued (Radeon Super Resolution)");
+            } else if remade {
+                tracing::info!("display mode: kept for the new swap chain");
             } else if startup_borderless(asked, env_mode.as_deref()) {
                 let _ = PostMessageW(
                     Some(hwnd),
@@ -15866,11 +15996,16 @@ impl Host {
                 tearing = TEARING.load(Ordering::Relaxed),
                 vsync = vsync_requested(),
                 sync_interval = present_params().0,
+                buffers = buffers(),
+                ?kind,
+                amd = crate::fsrfg::proxy(),
+                intel = crate::xefg::presents(),
                 "swap chain: presenting to a window"
             );
             self.log_video_memory("right after the swap chain is made");
             Ok(Presenter {
                 swap_chain,
+                kind,
                 width,
                 height,
                 format,
@@ -16900,10 +17035,6 @@ pub(crate) fn exclusive_asked() -> bool {
     *ASKED.get_or_init(|| {
         let asked = std::env::var("LARP_DISPLAY_MODE")
             .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "exclusive" | "fullscreen-exclusive"));
-        if asked && crate::xefg::on() {
-            tracing::warn!("display mode: exclusive fullscreen is not used with XeSS frame generation; borderless");
-            return false;
-        }
         asked
     })
 }

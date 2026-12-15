@@ -39,6 +39,9 @@ pub enum Target {
     /// What answers the title's upscaler (`larp_gpu::dlss`): 0 the
     /// title's own, 1 DLSS, 2 FSR.
     Upscaler,
+    /// Pinga 1.4.4: which upscaler answers the title's FSR
+    /// (`larp_gpu::fsr::ask_provider`): 1 FSR 4, 2 FSR 3, 3 DittoSR.
+    FsrProvider,
     /// The upscaled picture's sharpening (`larp_gpu::sharpen`): 0 off
     /// to 1.
     Sharpening,
@@ -91,6 +94,7 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
+            Target::FsrProvider => Some("the launcher's choice"),
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
             Target::Sharpener => Some("rcas"),
@@ -117,6 +121,7 @@ impl Target {
             | Target::Reflex
             | Target::FrameWarp
             | Target::Upscaler
+            | Target::FsrProvider
             | Target::Sharpening
             | Target::Sharpener
             | Target::RayReconstruction
@@ -431,12 +436,14 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_rate",
         page: Page::Picture,
         label: "Frame-rate cap",
-        about: "Frames a second the title aims for: the frame interval it asks for and the least step of its game clock.",
+        about: "Frames a second the title aims for: the frame interval it asks for and the least step of its game clock. 120 and unlimited (1000, as larp's LARP_FRAME_RATE takes it) lift the cap; with frame generation the screen gets up to twice that.",
         // video.frameRateLimit: frame_settings_apply_display_q makes the
         // target interval and the game timer's least step from it at
         // every apply.
+        // Pinga 1.4.5: 120 and "unlimited" (1000 a second: larp offers 120 and 240 in its menu
+        // and takes 1..1000 in LARP_FRAME_RATE); the game's clock still steps by the real frame.
         target: field(0x660, Kind::U32),
-        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0)],
+        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("120", 120.0), c("unlimited", 1000.0)],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
     },
@@ -451,10 +458,20 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_UPSCALER"),
     },
     Setting {
+        key: "fsr_upscaler",
+        page: Page::Picture,
+        label: "FSR upscaler",
+        about: "What answers the FSR upscaler: AMD FSR 4 (FidelityFX runtime), AMD FSR 3.1, or DittoSR (launcher, Runtimes: DittoSR). Switches live; the upscaler's history starts anew. Frame generation stays on AMD's FSR (DittoSR has none of its own).",
+        target: Target::FsrProvider,
+        choices: &[c("fsr4", 1.0), c("fsr3", 2.0), c("dittosr", 3.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "upscaler_mode",
         page: Page::Picture,
         label: "Upscaler mode",
-        about: "Native uses DLAA with DLSS. Series S supports up to 2560x1440 (experimental). At 1920x1080, Quality renders at 1280x720.",
+        about: "Native uses DLAA with DLSS and Native AA with FSR. Series S supports it up to 2560x1440 (experimental). At 1920x1080, Quality renders at 1280x720.",
         target: Target::UpscalerScale,
         choices: &[
             c("native", 1.0),
@@ -523,7 +540,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card; 3x and 4x with frames the layer makes), or Intel XeSS (2x on NVIDIA/AMD, 2x-4x on Intel Arc; libxess_fg.dll + libxell.dll in xess\\ beside vodka.exe; takes effect on restart).",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card; 3x and 4x with frames the layer makes), or Intel XeSS (2x on NVIDIA/AMD, 2x-4x on Intel Arc; libxess_fg.dll + libxell.dll in xess\\ beside vodka.exe). Switches live: the swap chain is made anew; FSR 2x presents through AMD's own swap chain, which paces the frames and leaves the HUD out.",
         target: Target::FrameGenerator,
         choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
         when: When::Now,

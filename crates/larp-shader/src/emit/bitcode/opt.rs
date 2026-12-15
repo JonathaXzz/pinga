@@ -37,6 +37,34 @@
 //!   writable view of memory its read-only views lie in (one of the whole
 //!   graphics heap, where its constants are).
 //!
+//! - [`HOIST`] (Pinga): what every iteration of a loop computes alike from
+//!   the user data alone goes before the loop: the reads of the host's own
+//!   tables (a view's slot in its table's list, the view's shift and
+//!   stride) and the arithmetic on them, up to a heap handle's index. The
+//!   lowering makes a descriptor again in each block that uses it, and
+//!   [`FIXED`] leaves a read inside a loop where it is: every iteration of a
+//!   light or probe loop then waited on two or three reads in a row before
+//!   its first read of the title's memory. Such a value is the same for
+//!   every lane and every iteration (the user data and the host's tables do
+//!   not change while a draw runs), and computing it where the loop is not
+//!   entered reads nothing it would not: each list holds every entry the
+//!   program names, and the shift and stride reads are bounded to their
+//!   tables. [`REUSE`] and [`FIXED`] then keep one of each. The heap handle
+//!   itself stays where it is used: with its index the same in every
+//!   iteration, the driver's compiler places the descriptor's load as its
+//!   registers allow.
+//!
+//! - [`FMAD`] (Pinga 1.4.3, from vodka-rdna 1.4.0's
+//!   `contract_non_strict_fmad`): the one pass that is not exact. An f32
+//!   multiply used once, by an add or a subtract in its own block, becomes
+//!   one `FMad` (`dx.op.tertiary.f32` 46) with it: one instruction on the
+//!   card (`v_fma_f32`) where the lowering left two, so the result is
+//!   rounded once instead of twice. What [`Module::strict_fp_insts`] marks
+//!   stays as it was: everything behind `SV_Position`, clip and cull
+//!   distances and `SV_Depth*` (a depth prepass and the pass after it test
+//!   depth for `EQUAL`), whatever a NaN or infinity test reads, divides,
+//!   and arithmetic on a value that may be an infinity or a NaN.
+//!
 //! Which passes run is `emit::shader_opt()` (`LARP_SHADER_OPT`), part of
 //! the translation and so of the shader cache's key.
 
@@ -46,7 +74,7 @@ use super::{
     Attr, Bin, Cast, Const, Func, FxHashMap, FxHasher, Inst, MdDef, Module, Op, Term, Ty, TypeDef,
     V, for_each_operand, pred, successors,
 };
-use crate::emit::shader::{ROOT_CBV_SPACE, SLOT_SHIFTS, SLOT_STRIDES, SLOT_TABLES};
+use crate::emit::shader::{ROOT_CBV_SPACE, SLOT_SHIFTS, SLOT_STRIDES, SLOT_TABLES, USER_DATA_SPACE};
 
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;
@@ -66,8 +94,15 @@ pub const FIXED: u32 = 64;
 /// half has a lane where every lane is in EXEC (`lower.rs`,
 /// `v_readfirstlane_b32`).
 pub const FIRST: u32 = 32;
+/// Out of loops: what each iteration computes alike from the user data and
+/// the host's tables (Pinga).
+pub const HOIST: u32 = 128;
+/// A multiply and the add or subtract that uses it as one `FMad`, outside
+/// what must stay exact (Pinga 1.4.3, from vodka-rdna 1.4.0). Not exact:
+/// the result is rounded once. `LARP_SHADER_OPT=255` leaves it out.
+pub const FMAD: u32 = 256;
 /// The passes over the module.
-pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | FIXED;
+pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | FIXED | HOIST | FMAD;
 /// Every pass.
 pub const ALL: u32 = MODULE | FIRST;
 
@@ -462,22 +497,121 @@ pub(super) fn effect(f: &Func) -> Effect {
 impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
     pub(crate) fn optimise(&mut self, passes: u32) {
-        if passes & (FOLD | REUSE | FACTS | LOADS | FIXED) != 0 {
+        let merging = FOLD | REUSE | FACTS | LOADS | FIXED;
+        if passes & (merging | HOIST) != 0 {
             // Values merged in one round can make two joins the same in
             // the next (a loop's registers that only go round), and a
             // branch that goes one way leaves blocks with one way in.
-            for _ in 0..4 {
-                let mut changed = self.merge(passes);
+            // [`HOIST`] once, after the first round (loops a constant
+            // branch removed are gone by then); the next rounds keep one of
+            // what it moved.
+            for round in 0..4 {
+                let mut changed = passes & merging != 0 && self.merge(passes);
                 if passes & FOLD != 0 {
                     changed |= self.prune();
+                    changed |= self.branch_on_plain_conditions();
+                }
+                if round == 0 && passes & HOIST != 0 {
+                    changed |= self.hoist();
                 }
                 if !changed {
                     break;
                 }
             }
         }
+        if passes & FMAD != 0 && passes & (FOLD | DEAD) == (FOLD | DEAD) {
+            self.contract_fmad();
+        }
         if passes & DEAD != 0 {
             self.drop_dead();
+        }
+    }
+
+    /// [`FMAD`]: in each reached block, an f32 `a * b + c`, `c + a * b`,
+    /// `a * b - k` (`k` a finite constant) or `c - k * b` whose multiply is
+    /// used only there and made in the same block becomes
+    /// `FMad(a, b, c)`; the multiply, now unused, goes with
+    /// [`Self::drop_dead`]. Nothing [`Module::strict_fp_insts`] marks is
+    /// touched. From vodka-rdna 1.4.0 (`contract_non_strict_fmad`).
+    fn contract_fmad(&mut self) {
+        let strict = self.strict_fp_insts();
+        let reached = self.reached();
+        let mut uses = vec![0u32; self.insts.len()];
+        let mut def_block = vec![usize::MAX; self.insts.len()];
+        for (b, blk) in self.blocks.iter().enumerate() {
+            if !reached[b] {
+                continue;
+            }
+            for &id in blk.phis.iter().chain(&blk.body) {
+                def_block[id as usize] = b;
+                for_each_operand(&self.insts[id as usize].op, |v| {
+                    if let V::Inst(u) = v {
+                        uses[u as usize] += 1;
+                    }
+                });
+            }
+            if let Some(Term::CondBr(V::Inst(u), _, _)) = blk.term {
+                uses[u as usize] += 1;
+            }
+        }
+        let mut fmad: Option<(u32, V)> = None;
+        for b in 0..self.blocks.len() {
+            if !reached[b] {
+                continue;
+            }
+            for pos in 0..self.blocks[b].body.len() {
+                let i = self.blocks[b].body[pos];
+                if strict[i as usize] || !matches!(self.types[self.insts[i as usize].ty.0 as usize], TypeDef::Float) {
+                    continue;
+                }
+                // The multiply `v` names, if it is used once, here, and not kept exact.
+                let lone_mul = |v: V| -> Option<(V, V)> {
+                    let V::Inst(mi) = v else { return None };
+                    if uses[mi as usize] != 1 || def_block[mi as usize] != b || strict[mi as usize] {
+                        return None;
+                    }
+                    match self.insts[mi as usize].op {
+                        Op::Bin(Bin::Mul, x, y) => Some((x, y)),
+                        _ => None,
+                    }
+                };
+                let operands = match self.insts[i as usize].op {
+                    Op::Bin(Bin::Add, a, c) => match (lone_mul(a), lone_mul(c)) {
+                        (Some((x, y)), _) => Some((x, y, c)),
+                        (None, Some((x, y))) => Some((x, y, a)),
+                        _ => None,
+                    },
+                    Op::Bin(Bin::Sub, a, c) => {
+                        if let Some((x, y)) = lone_mul(a)
+                            && let Some(k) = self.f32_value(c).filter(|k| k.is_finite())
+                        {
+                            Some((x, y, self.f32((-k).to_bits())))
+                        } else if let Some((x, y)) = lone_mul(c) {
+                            if let Some(k) = self.f32_value(x).filter(|k| k.is_finite()) {
+                                Some((self.f32((-k).to_bits()), y, a))
+                            } else if let Some(k) = self.f32_value(y).filter(|k| k.is_finite()) {
+                                Some((x, self.f32((-k).to_bits()), a))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                let Some((x, y, z)) = operands else { continue };
+                let (func, op) = *fmad.get_or_insert_with(|| {
+                    let f32t = self.float();
+                    let i32t = self.int(32);
+                    let sig = self.func_ty(f32t, vec![i32t, f32t, f32t, f32t]);
+                    let V::Func(f) = self.function("dx.op.tertiary.f32", sig, Some(Attr::ReadNone), false) else {
+                        unreachable!("a function's value")
+                    };
+                    (f, self.i32(46))
+                });
+                self.insts[i as usize].op = Op::Call(func, vec![op, x, y, z]);
+            }
         }
     }
 
@@ -635,6 +769,51 @@ impl Module {
     }
 
     /// An integer constant's width and value (the bits of that width).
+    /// `x` when `v` is `xor x, true` (either way round) of an i1: its negation.
+    fn bool_not(&self, v: V) -> Option<V> {
+        let V::Inst(xi) = v else { return None };
+        let Op::Bin(Bin::Xor, x, y) = self.insts[xi as usize].op else {
+            return None;
+        };
+        if self.int_k(y) == Some((1, 1)) {
+            Some(x)
+        } else if self.int_k(x) == Some((1, 1)) {
+            Some(y)
+        } else {
+            None
+        }
+    }
+
+    /// A branch on a negated condition takes the condition itself, its two
+    /// ways exchanged: `br (xor c, true), a, b` is `br c, b, a` (larp-amd
+    /// 4.7.3). One instruction less where nothing else reads the negation
+    /// ([`DEAD`] drops it). It is also the only form measured to hold on
+    /// AMD's compiler for the shadow tile classifier (9991e29feaa26e3e):
+    /// branching on `xor (icmp ne 0, phi), true` there, an RX 7800 XT lost the
+    /// scene's direct sunlight; the two forms compute the same for every input.
+    fn branch_on_plain_conditions(&mut self) -> bool {
+        let mut changed = false;
+        for b in 0..self.blocks.len() {
+            let Some(Term::CondBr(mut c, mut t, mut f)) = self.blocks[b].term else {
+                continue;
+            };
+            if t == f {
+                continue;
+            }
+            let mut plain = false;
+            while let Some(x) = self.bool_not(c) {
+                c = x;
+                std::mem::swap(&mut t, &mut f);
+                plain = true;
+            }
+            if plain {
+                self.blocks[b].term = Some(Term::CondBr(c, t, f));
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub(crate) fn int_k(&self, v: V) -> Option<(u32, u64)> {
         let V::Const(i) = v else { return None };
         let (ty, Const::Int(x)) = &self.consts[i as usize] else {
@@ -1277,6 +1456,239 @@ impl Module {
             }
         }
         true
+    }
+
+    /// [`HOIST`]: per instruction, whether its value is the same wherever and
+    /// whenever the program computes it, for every lane, and computing it
+    /// where the program would not reads nothing it would not: constants,
+    /// the user data, the host's own tables read at such an offset, and
+    /// arithmetic made of such values. Blocks are walked in `order` (every
+    /// operand before its use, joins aside).
+    fn invariant_values(&self, order: &[usize]) -> Vec<bool> {
+        // Per function: what kind of call keeps the property.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Kind {
+            No,
+            /// Its value is made of its operands alone (a root view's
+            /// handle, integer minimum and maximum). Not a heap handle: see
+            /// [`HOIST`]. Not `waveReadLaneFirst` either: on AMD the first
+            /// lane of a pixel program's heap index stays right before its
+            /// clamp and `createHandleFromHeap` (larp-amd 4.7.1: moved away
+            /// from them, `amdxc64` read outside the view heap on RX 6000).
+            Made,
+            /// `cbufferLoadLegacy`: of the user data, at a constant row.
+            Constants,
+            /// A buffer read: of one of the host's tables.
+            Read,
+        }
+        let kinds: Vec<Kind> = self
+            .funcs
+            .iter()
+            .map(|f| {
+                let short = f.name.strip_prefix("dx.op.").unwrap_or(&f.name);
+                if short == "createHandleFromBinding" || short == "annotateHandle" {
+                    Kind::Made
+                } else if short.starts_with("binary.") {
+                    // Opcodes checked at the call: FMax..UMin (35-40).
+                    Kind::Made
+                } else if short.starts_with("cbufferLoadLegacy") {
+                    Kind::Constants
+                } else if short.starts_with("rawBufferLoad") || short.starts_with("bufferLoad") {
+                    Kind::Read
+                } else {
+                    Kind::No
+                }
+            })
+            .collect();
+        let ff = self.fixed_funcs();
+        // The binding (register, space, class) of a handle made from one.
+        let binding_of = |h: V| -> Option<(u64, u64, u64)> {
+            let V::Inst(a) = h else { return None };
+            let Op::Call(f, args) = &self.insts[a as usize].op else { return None };
+            if Some(*f) != ff.annotate {
+                return None;
+            }
+            let V::Inst(m) = *args.get(1)? else { return None };
+            let Op::Call(f2, made) = &self.insts[m as usize].op else { return None };
+            if Some(*f2) != ff.binding {
+                return None;
+            }
+            let V::Const(bind) = *made.get(1)? else { return None };
+            let Const::Aggregate(fields) = &self.consts[bind as usize].1 else { return None };
+            let field = |n: usize| match self.consts[*fields.get(n)? as usize].1 {
+                Const::Int(x) => Some(x as u64 & 0xffff_ffff),
+                _ => None,
+            };
+            Some((field(0)?, field(2)?, field(3)?))
+        };
+        let mut ok = vec![false; self.insts.len()];
+        let operand_ok = |ok: &[bool], v: V| match v {
+            V::Const(_) => true,
+            V::Inst(j) => ok[j as usize],
+            _ => false,
+        };
+        for &b in order {
+            for &i in &self.blocks[b].body {
+                let all = |ok: &[bool], vs: &[V]| vs.iter().all(|&v| operand_ok(ok, v));
+                let yes = match &self.insts[i as usize].op {
+                    // A division by zero has no defined result.
+                    Op::Bin(Bin::UDiv | Bin::SDiv | Bin::URem, ..) => false,
+                    Op::Bin(_, a, c) => all(&ok, &[*a, *c]),
+                    Op::Cast(_, a) | Op::Extract(a, _) => all(&ok, &[*a]),
+                    Op::Cmp(_, a, c) => all(&ok, &[*a, *c]),
+                    Op::Select(c, t, f) => all(&ok, &[*c, *t, *f]),
+                    Op::Call(f, args) => match kinds[*f as usize] {
+                        Kind::No => false,
+                        Kind::Made => {
+                            let opcode = args.first().and_then(|&v| self.int_k(v)).map(|k| k.1);
+                            let binary = self.funcs[*f as usize].name.starts_with("dx.op.binary.");
+                            (!binary || opcode.is_some_and(|op| (35..=40).contains(&op))) && all(&ok, args)
+                        }
+                        Kind::Constants => {
+                            // (opcode, handle, row)
+                            args.len() == 3
+                                && matches!(args[2], V::Const(_))
+                                && binding_of(args[1])
+                                    .is_some_and(|(reg, space, class)| reg == 0 && space == u64::from(USER_DATA_SPACE) && class == 2)
+                                && all(&ok, args)
+                        }
+                        Kind::Read => self.fixed_read(i, false, &ff) && all(&ok, args),
+                    },
+                    _ => false,
+                };
+                ok[i as usize] = yes;
+            }
+        }
+        ok
+    }
+
+    /// [`HOIST`]: moves each instruction of [`Self::invariant_values`] that
+    /// lies in a loop to the end of the first block above its outermost
+    /// loop that is in none (the loop's header's immediate dominator, or
+    /// above the loop that one is in). Returns whether one moved.
+    fn hoist(&mut self) -> bool {
+        if self.blocks.is_empty() {
+            return false;
+        }
+        let tree = self.dominator_tree();
+        let n = self.blocks.len();
+        let mut idom = vec![usize::MAX; n];
+        for &b in &tree.order {
+            for &c in &tree.children[b] {
+                idom[c] = b;
+            }
+        }
+        // Dominance by the walk's entry and exit numbers in the tree.
+        let (mut enter, mut leave) = (vec![0u32; n], vec![0u32; n]);
+        let mut clock = 0u32;
+        let mut stack = vec![(0usize, false)];
+        while let Some((b, done)) = stack.pop() {
+            clock += 1;
+            if done {
+                leave[b] = clock;
+                continue;
+            }
+            enter[b] = clock;
+            stack.push((b, true));
+            for &c in tree.children[b].iter().rev() {
+                stack.push((c, false));
+            }
+        }
+        let reached = |b: usize| b == 0 || idom[b] != usize::MAX;
+        let dominates = |a: usize, b: usize| enter[a] <= enter[b] && leave[b] <= leave[a];
+        // The loops: a back edge's target is its header; the body, what
+        // reaches a back edge's source without passing the header.
+        let mut latches: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for &b in &tree.order {
+            for &s in successors(self.blocks[b].term).iter() {
+                if reached(s) && dominates(s, b) {
+                    latches[s].push(b);
+                }
+            }
+        }
+        // Per block: the header of the largest loop it is in (the
+        // outermost: two loops are nested or apart), and that loop's size.
+        let mut outer = vec![usize::MAX; n];
+        let mut outer_size = vec![0usize; n];
+        let mut in_body = vec![false; n];
+        for h in 0..n {
+            if latches[h].is_empty() {
+                continue;
+            }
+            let mut body = vec![h];
+            in_body[h] = true;
+            let mut work: Vec<usize> = Vec::new();
+            for &l in &latches[h] {
+                if !in_body[l] {
+                    in_body[l] = true;
+                    body.push(l);
+                    work.push(l);
+                }
+            }
+            while let Some(x) = work.pop() {
+                for &p in &tree.preds[x] {
+                    if !in_body[p] {
+                        in_body[p] = true;
+                        body.push(p);
+                        work.push(p);
+                    }
+                }
+            }
+            for &x in &body {
+                in_body[x] = false;
+                if outer[x] == usize::MAX || outer_size[x] < body.len() {
+                    outer[x] = h;
+                    outer_size[x] = body.len();
+                }
+            }
+        }
+        if outer.iter().all(|&h| h == usize::MAX) || outer[0] != usize::MAX {
+            return false;
+        }
+        let ok = self.invariant_values(&tree.order);
+        // Where each instruction is, as it moves.
+        let mut home = vec![usize::MAX; self.insts.len()];
+        for &b in &tree.order {
+            for &i in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
+                home[i as usize] = b;
+            }
+        }
+        let mut moved = false;
+        for &b in &tree.order {
+            if outer[b] == usize::MAX {
+                continue;
+            }
+            let mut target = idom[outer[b]];
+            while target != usize::MAX && outer[target] != usize::MAX {
+                target = idom[outer[target]];
+            }
+            if target == usize::MAX {
+                continue;
+            }
+            let body = std::mem::take(&mut self.blocks[b].body);
+            let mut kept = Vec::with_capacity(body.len());
+            for i in body {
+                let movable = ok[i as usize] && {
+                    let mut fine = true;
+                    for_each_operand(&self.insts[i as usize].op, |v| {
+                        if let V::Inst(j) = v {
+                            let h = home[j as usize];
+                            fine &= h != usize::MAX && dominates(h, target);
+                        }
+                    });
+                    fine
+                };
+                if movable {
+                    self.blocks[target].body.push(i);
+                    home[i as usize] = target;
+                    moved = true;
+                } else {
+                    kept.push(i);
+                }
+            }
+            self.blocks[b].body = kept;
+        }
+        moved
     }
 
     /// [`FOLD`]: a branch on a constant goes one way. The side not taken
@@ -2077,5 +2489,292 @@ mod tests {
         // Of one kind: merged as before.
         let (a, b) = handle_indices(true);
         assert_eq!(a, b);
+    }
+
+    /// A loop that reads a view's slot from the host's list by the user data,
+    /// makes the heap handle and reads the title's memory through it by the
+    /// iteration's index; and a read of the list by that index. Returns the
+    /// module after `passes` and the instructions: (slot read, heap handle,
+    /// read by the index, list read by the index, the entry block, the
+    /// loop's block).
+    fn loop_with_descriptor(passes: u32) -> (Module, [u32; 4], usize, usize) {
+        loop_with_descriptor_lane(passes, false)
+    }
+
+    /// [`loop_with_descriptor`]; `first_lane`: the heap index goes through
+    /// `waveReadLaneFirst` before its clamp, as a pixel program's does on AMD.
+    fn loop_with_descriptor_lane(passes: u32, first_lane: bool) -> (Module, [u32; 4], usize, usize) {
+        let mut m = Module::default();
+        let void = m.void();
+        let i1t = m.int(1);
+        let i8t = m.int(8);
+        let i32t = m.int(32);
+        let bind_ty = m.named_struct("dx.types.ResBind", vec![i32t, i32t, i32t, i8t]);
+        let props_ty = m.named_struct("dx.types.ResourceProperties", vec![i32t, i32t]);
+        let ptr_i8 = m.ptr(i8t);
+        let handle_ty = m.named_struct("dx.types.Handle", vec![ptr_i8]);
+        let res_ret = m.named_struct("dx.types.ResRet.i32", vec![i32t, i32t, i32t, i32t, i32t]);
+        let cb_ret = m.named_struct("dx.types.CBufRet.i32", vec![i32t, i32t, i32t, i32t]);
+        let main_ty = m.func_ty(void, vec![]);
+        m.ptr(main_ty);
+        m.function("main", main_ty, None, true);
+        let f_bind_ty = m.func_ty(handle_ty, vec![i32t, bind_ty, i32t, i1t]);
+        m.ptr(f_bind_ty);
+        let f_bind = m.function("dx.op.createHandleFromBinding", f_bind_ty, Some(Attr::ReadNone), false);
+        let f_ann_ty = m.func_ty(handle_ty, vec![i32t, handle_ty, props_ty]);
+        m.ptr(f_ann_ty);
+        let f_ann = m.function("dx.op.annotateHandle", f_ann_ty, Some(Attr::ReadNone), false);
+        let f_heap_ty = m.func_ty(handle_ty, vec![i32t, i32t, i1t, i1t]);
+        m.ptr(f_heap_ty);
+        let f_heap = m.function("dx.op.createHandleFromHeap", f_heap_ty, Some(Attr::ReadNone), false);
+        let f_cb_ty = m.func_ty(cb_ret, vec![i32t, handle_ty, i32t]);
+        m.ptr(f_cb_ty);
+        let f_cb = m.function("dx.op.cbufferLoadLegacy.i32", f_cb_ty, Some(Attr::ReadOnly), false);
+        let f_load_ty = m.func_ty(res_ret, vec![i32t, handle_ty, i32t, i32t, i8t, i32t]);
+        m.ptr(f_load_ty);
+        let f_load = m.function("dx.op.rawBufferLoad.i32", f_load_ty, Some(Attr::ReadOnly), false);
+        let f_store_ty = m.func_ty(void, vec![i32t, handle_ty, i32t, i32t, i32t, i32t, i32t, i32t, i8t, i32t]);
+        m.ptr(f_store_ty);
+        let f_store = m.function("dx.op.rawBufferStore.i32", f_store_ty, Some(Attr::NoUnwind), false);
+        let f_bin_ty = m.func_ty(i32t, vec![i32t, i32t, i32t]);
+        m.ptr(f_bin_ty);
+        let f_bin = m.function("dx.op.binary.i32", f_bin_ty, Some(Attr::ReadNone), false);
+        let f_wave_ty = m.func_ty(i32t, vec![i32t, i32t]);
+        m.ptr(f_wave_ty);
+        let f_wave = m.function("dx.op.waveReadLaneFirst.i32", f_wave_ty, Some(Attr::NoUnwind), false);
+
+        let entry = m.new_block();
+        let body = m.new_block();
+        let exit = m.new_block();
+        let (k0, k1, k2, k4, k5, k16, k96) = (m.i32(0), m.i32(1), m.i32(2), m.i32(4), m.i32(5), m.i32(16), m.i32(96));
+        let (op_bind, op_ann, op_heap, op_cb, op_load, op_store, op_umin) =
+            (m.i32(217), m.i32(216), m.i32(218), m.i32(59), m.i32(139), m.i32(140), m.i32(40));
+        let no = m.bool(false);
+        let (srv, uav, cbv) = (m.i8(0), m.i8(1), m.i8(2));
+        let (one_dword, all_dwords) = (m.i8(1), m.i8(15));
+        let user_space = m.i32(USER_DATA_SPACE);
+        let root_space = m.i32(ROOT_CBV_SPACE);
+        let tables = m.i32(u32::from(SLOT_TABLES));
+        let bind_ud = m.aggregate(bind_ty, &[k0, k0, user_space, cbv]);
+        let bind_lists = m.aggregate(bind_ty, &[tables, tables, root_space, srv]);
+        let bind_out = m.aggregate(bind_ty, &[k1, k1, root_space, uav]);
+        let (k13, k11, k48) = (m.i32(13), m.i32(11), m.i32(48));
+        let cb_props = m.aggregate(props_ty, &[k13, k48]);
+        let raw_props = m.aggregate(props_ty, &[k11, k0]);
+        let ud = m.call(entry, f_bind, vec![op_bind, bind_ud, k0, no]);
+        let ud = m.call(entry, f_ann, vec![op_ann, ud, cb_props]);
+        let lists = m.call(entry, f_bind, vec![op_bind, bind_lists, tables, no]);
+        let lists = m.call(entry, f_ann, vec![op_ann, lists, raw_props]);
+        let out = m.call(entry, f_bind, vec![op_bind, bind_out, k1, no]);
+        let out = m.call(entry, f_ann, vec![op_ann, out, raw_props]);
+        // The loop may not run: the user data says how many times.
+        let rows = m.call(entry, f_cb, vec![op_cb, ud, k0]);
+        let count = m.extract(entry, rows, 3);
+        let any = m.cmp(entry, pred::NE, count, k0);
+        m.terminate(entry, Term::CondBr(any, body, exit));
+
+        let i = m.phi(body, i32t);
+        // The lowering reads the user data again in the block.
+        let rows = m.call(body, f_cb, vec![op_cb, ud, k0]);
+        let table = m.extract(body, rows, 0);
+        let at = m.bin(body, Bin::Add, table, k96);
+        let at = m.bin(body, Bin::LShr, at, k5);
+        let at = m.bin(body, Bin::Shl, at, k2);
+        let slot = m.call(body, f_load, vec![op_load, lists, at, k0, one_dword, k4]);
+        let slot_v = m.extract(body, slot, 0);
+        let slot_v = if first_lane {
+            let op_wave = m.i32(118);
+            m.call(body, f_wave, vec![op_wave, slot_v])
+        } else {
+            slot_v
+        };
+        let limit = m.i32(2_097_151);
+        let index = m.call(body, f_bin, vec![op_umin, slot_v, limit]);
+        let heap = m.call(body, f_heap, vec![op_heap, index, no, no]);
+        let view = m.call(body, f_ann, vec![op_ann, heap, raw_props]);
+        let by_i = m.bin(body, Bin::Shl, i, k2);
+        let data = m.call(body, f_load, vec![op_load, view, by_i, k0, one_dword, k4]);
+        let data_v = m.extract(body, data, 0);
+        let listed = m.call(body, f_load, vec![op_load, lists, by_i, k0, one_dword, k4]);
+        let listed_v = m.extract(body, listed, 0);
+        let sum = m.bin(body, Bin::Add, data_v, listed_v);
+        m.call(body, f_store, vec![op_store, out, by_i, k0, sum, sum, sum, sum, all_dwords, k4]);
+        let next = m.bin(body, Bin::Add, i, k1);
+        let more = m.cmp(body, pred::IULT, next, k16);
+        m.set_phi(i, vec![(k0, entry), (next, body)]);
+        m.terminate(body, Term::CondBr(more, body, exit));
+        m.terminate(exit, Term::Ret);
+        m.optimise(passes);
+        let inst = |v: V| match v {
+            V::Inst(x) => x,
+            _ => panic!("not an instruction"),
+        };
+        (m, [inst(slot), inst(heap), inst(data), inst(listed)], entry, body)
+    }
+
+    #[test]
+    fn hoist_takes_a_descriptor_made_from_the_user_data_out_of_its_loop() {
+        let (m, [slot, heap, data, listed], entry, body) = loop_with_descriptor(ALL);
+        let at = |b: usize, i: u32| m.blocks[b].body.contains(&i);
+        // The slot's read and the handle's index: before the loop, once.
+        assert!(at(entry, slot) && !at(body, slot));
+        let Op::Call(_, args) = &m.insts[heap as usize].op else { panic!() };
+        let V::Inst(index) = args[1] else { panic!() };
+        assert!(at(entry, index) && !at(body, index));
+        // The handle stays where it is used.
+        assert!(at(body, heap) && !at(entry, heap));
+        // What the iteration's index reads stays in the loop.
+        assert!(at(body, data) && !at(entry, data));
+        assert!(at(body, listed) && !at(entry, listed));
+        // Without the pass, everything stays.
+        let (m, [slot, heap, ..], _, body) = loop_with_descriptor(ALL & !HOIST);
+        assert!(m.blocks[body].body.contains(&slot));
+        let Op::Call(_, args) = &m.insts[heap as usize].op else { panic!() };
+        let V::Inst(index) = args[1] else { panic!() };
+        assert!(m.blocks[body].body.contains(&index));
+    }
+
+    /// [`FMAD`]: a multiply and the add that uses it become one `FMad`, but
+    /// not behind an output that must stay exact (`SV_Position` here).
+    #[test]
+    fn fmad_contracts_outside_the_exact_outputs_only() {
+        let mut m = Module::default();
+        let void = m.void();
+        let i8t = m.int(8);
+        let i32t = m.int(32);
+        let f32t = m.float();
+        let main_ty = m.func_ty(void, vec![]);
+        m.ptr(main_ty);
+        m.function("main", main_ty, None, true);
+        let f_in_ty = m.func_ty(f32t, vec![i32t, i32t, i32t, i8t, i32t]);
+        m.ptr(f_in_ty);
+        let f_in = m.function("dx.op.loadInput.f32", f_in_ty, Some(Attr::ReadNone), false);
+        let f_out_ty = m.func_ty(void, vec![i32t, i32t, i32t, i8t, f32t]);
+        m.ptr(f_out_ty);
+        let f_out = m.function("dx.op.storeOutput.f32", f_out_ty, Some(Attr::NoUnwind), false);
+        let entry = m.new_block();
+        let (op_in, op_out, k0, k1) = (m.i32(4), m.i32(5), m.i32(0), m.i32(1));
+        let col = m.i8(0);
+        let undef_vertex = m.i32(0);
+        let input = |m: &mut Module, i: u32| {
+            let id = m.i32(i);
+            m.call(entry, f_in, vec![op_in, id, k0, col, undef_vertex])
+        };
+        let (a, b, c, d, e, f) = (
+            input(&mut m, 0),
+            input(&mut m, 1),
+            input(&mut m, 2),
+            input(&mut m, 3),
+            input(&mut m, 4),
+            input(&mut m, 5),
+        );
+        let ab = m.bin(entry, Bin::Mul, a, b);
+        let exact = m.bin(entry, Bin::Add, ab, c);
+        let de = m.bin(entry, Bin::Mul, d, e);
+        let fused = m.bin(entry, Bin::Add, f, de);
+        m.call(entry, f_out, vec![op_out, k0, k0, col, exact]);
+        m.call(entry, f_out, vec![op_out, k1, k0, col, fused]);
+        m.terminate(entry, Term::Ret);
+        m.set_strict_outputs(vec![0]);
+        m.optimise(ALL);
+        let op_of = |v: V| {
+            let V::Inst(i) = v else { panic!() };
+            m.insts[i as usize].op.clone()
+        };
+        assert!(matches!(op_of(exact), Op::Bin(Bin::Add, x, y) if x == ab && y == c));
+        let Op::Call(func, args) = op_of(fused) else { panic!("not contracted") };
+        assert_eq!(m.funcs[func as usize].name, "dx.op.tertiary.f32");
+        assert_eq!(m.int_value(args[0]), Some(46));
+        assert_eq!(&args[1..], &[d, e, f]);
+        let V::Inst(gone) = de else { panic!() };
+        assert!(!m.blocks[entry].body.contains(&gone));
+    }
+
+    #[test]
+    fn a_branch_on_a_negation_takes_the_condition_with_its_ways_exchanged() {
+        let mut m = Module::default();
+        let void = m.void();
+        let i1t = m.int(1);
+        let i8t = m.int(8);
+        let i32t = m.int(32);
+        let bind_ty = m.named_struct("dx.types.ResBind", vec![i32t, i32t, i32t, i8t]);
+        let props_ty = m.named_struct("dx.types.ResourceProperties", vec![i32t, i32t]);
+        let ptr_i8 = m.ptr(i8t);
+        let handle_ty = m.named_struct("dx.types.Handle", vec![ptr_i8]);
+        let cb_ret = m.named_struct("dx.types.CBufRet.i32", vec![i32t, i32t, i32t, i32t]);
+        let main_ty = m.func_ty(void, vec![]);
+        m.ptr(main_ty);
+        m.function("main", main_ty, None, true);
+        let f_bind_ty = m.func_ty(handle_ty, vec![i32t, bind_ty, i32t, i1t]);
+        m.ptr(f_bind_ty);
+        let f_bind = m.function("dx.op.createHandleFromBinding", f_bind_ty, Some(Attr::ReadNone), false);
+        let f_ann_ty = m.func_ty(handle_ty, vec![i32t, handle_ty, props_ty]);
+        m.ptr(f_ann_ty);
+        let f_ann = m.function("dx.op.annotateHandle", f_ann_ty, Some(Attr::ReadNone), false);
+        let f_cb_ty = m.func_ty(cb_ret, vec![i32t, handle_ty, i32t]);
+        m.ptr(f_cb_ty);
+        let f_cb = m.function("dx.op.cbufferLoadLegacy.i32", f_cb_ty, Some(Attr::ReadOnly), false);
+        let f_store_ty = m.func_ty(void, vec![i32t, handle_ty, i32t, i32t, i32t, i32t, i32t, i32t, i8t, i32t]);
+        m.ptr(f_store_ty);
+        let f_store = m.function("dx.op.rawBufferStore.i32", f_store_ty, Some(Attr::NoUnwind), false);
+
+        let entry = m.new_block();
+        let yes = m.new_block();
+        let no_way = m.new_block();
+        let (k0, k1, k2, k4, k13, k11, k48) = (m.i32(0), m.i32(1), m.i32(2), m.i32(4), m.i32(13), m.i32(11), m.i32(48));
+        let (op_bind, op_ann, op_cb, op_store) = (m.i32(217), m.i32(216), m.i32(59), m.i32(140));
+        let no = m.bool(false);
+        let truth = m.bool(true);
+        let (uav, cbv) = (m.i8(1), m.i8(2));
+        let all_dwords = m.i8(15);
+        let user_space = m.i32(USER_DATA_SPACE);
+        let root_space = m.i32(ROOT_CBV_SPACE);
+        let bind_ud = m.aggregate(bind_ty, &[k0, k0, user_space, cbv]);
+        let bind_out = m.aggregate(bind_ty, &[k1, k1, root_space, uav]);
+        let cb_props = m.aggregate(props_ty, &[k13, k48]);
+        let raw_props = m.aggregate(props_ty, &[k11, k0]);
+        let ud = m.call(entry, f_bind, vec![op_bind, bind_ud, k0, no]);
+        let ud = m.call(entry, f_ann, vec![op_ann, ud, cb_props]);
+        let out = m.call(entry, f_bind, vec![op_bind, bind_out, k1, no]);
+        let out = m.call(entry, f_ann, vec![op_ann, out, raw_props]);
+        let rows = m.call(entry, f_cb, vec![op_cb, ud, k0]);
+        let count = m.extract(entry, rows, 0);
+        let c = m.cmp(entry, pred::NE, count, k0);
+        let not_c = m.bin(entry, Bin::Xor, c, truth);
+        m.terminate(entry, Term::CondBr(not_c, yes, no_way));
+        m.call(yes, f_store, vec![op_store, out, k0, k0, k1, k1, k1, k1, all_dwords, k4]);
+        m.terminate(yes, Term::Ret);
+        m.call(no_way, f_store, vec![op_store, out, k0, k0, k2, k2, k2, k2, all_dwords, k4]);
+        m.terminate(no_way, Term::Ret);
+        m.optimise(ALL);
+        // `br (xor c, true), yes, no` is `br c, no, yes`; the negation is gone.
+        assert!(matches!(m.blocks[entry].term, Some(Term::CondBr(cc, t, f)) if cc == c && t == no_way && f == yes));
+        let V::Inst(x) = not_c else { panic!() };
+        assert!(!m.blocks[entry].body.contains(&x));
+    }
+
+    #[test]
+    fn hoist_keeps_a_first_lane_read_beside_its_heap_handle() {
+        let (m, [slot, heap, ..], entry, body) = loop_with_descriptor_lane(ALL, true);
+        let at = |b: usize, i: u32| m.blocks[b].body.contains(&i);
+        // The slot's read still leaves the loop...
+        assert!(at(entry, slot) && !at(body, slot));
+        // ...but the first lane, the clamp and the handle stay together in it.
+        let Op::Call(_, args) = &m.insts[heap as usize].op else { panic!() };
+        let V::Inst(index) = args[1] else { panic!() };
+        assert!(at(body, index) && at(body, heap));
+        let Op::Call(_, args) = &m.insts[index as usize].op else { panic!() };
+        let V::Inst(lane) = args[1] else { panic!() };
+        assert!(at(body, lane) && !at(entry, lane));
+    }
+
+    #[test]
+    fn hoist_leaves_a_module_that_writes_the_same() {
+        // Deterministic, and every operand still defined above its use.
+        let (mut a, ..) = loop_with_descriptor(ALL);
+        let (mut b, ..) = loop_with_descriptor(ALL);
+        a.single_latches();
+        b.single_latches();
+        assert_eq!(a.write(), b.write());
     }
 }

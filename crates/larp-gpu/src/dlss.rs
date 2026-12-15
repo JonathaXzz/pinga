@@ -150,9 +150,12 @@ pub fn render_pools_ready(width: u32, height: u32) {
 
 /// Series S needs the enlarged pools even when the output is a stock size.
 /// Limit native mode to the output presets through 1440p.
+/// Pinga 1.4.5: FSR (and DittoSR through it) answers native on Series S too, as on Series X
+/// (Native AA, the render on whole 16x16 tiles: 1920x1072 at 1080p, no bigger than the output the
+/// pools were enlarged and the back buffers budgeted for). The title's own upscaler still cannot.
 fn native_allowed(console: Console, upscaler: u32, output: Option<(u32, u32)>) -> bool {
     console == Console::SeriesX
-        || (upscaler == DLSS
+        || (matches!(upscaler, DLSS | FSR)
             && matches!(output, Some((1280, 720 | 800) | (1664, 936) | (1680, 1050) | (1920, 1080 | 1200) | (2560, 1440))))
 }
 
@@ -366,8 +369,8 @@ pub fn render_size(width: i32, height: i32) -> (i32, i32) {
         if !SAID.swap(true, Relaxed) {
             tracing::warn!(
                 width, height, upscaler = name(upscaler_of(selected)),
-                "Series S native mode unavailable. Using Quality. DLAA requires DLSS, scale 1.0 \
-                 and verified render pools at a supported output up to 2560x1440."
+                "Series S native mode unavailable. Using Quality. Native (DLAA / FSR Native AA) requires \
+                 DLSS or FSR, scale 1.0 and verified render pools at a supported output up to 2560x1440."
             );
         }
     }
@@ -2069,8 +2072,14 @@ mod tests {
             assert_eq!(resolved_scale(1.0, s, DLSS, output), QUALITY);
         }
         let ok = Some((1280, 720));
-        for backend in [OWN, FSR, XESS] {
+        for backend in [OWN, XESS] {
             assert_eq!(resolved_scale(1.0, s, backend, ok), QUALITY);
+        }
+        // Pinga 1.4.5: FSR native AA on Series S, only with the pools checked for this output.
+        assert_eq!(resolved_scale(1.0, s, FSR, Some((1920, 1080))), 1.0);
+        assert_eq!(scaled_size(1920, 1080, 1.0, FSR), (1920, 1072));
+        for output in [None, Some((3840, 2160))] {
+            assert_eq!(resolved_scale(1.0, s, FSR, output), QUALITY);
         }
         for scale in [0.98, 0.99] {
             assert_eq!(resolved_scale(scale, s, DLSS, ok), QUALITY);

@@ -106,6 +106,8 @@ pub use by_hash::{code_key, rules_for};
 pub mod sites;
 mod container;
 mod counted;
+/// `LARP_F16_NATIVE`: 16-bit float results narrowed in fewer operations, same bits (Pinga).
+pub mod f16native;
 #[cfg(any(feature = "host", all(test, windows)))]
 pub mod host;
 mod lower;

@@ -19,7 +19,7 @@ export const pathFields: PathFieldMeta[] = [
   },
   {
     key: 'larpExe',
-    label: 'VODKA Core (vodka.exe)',
+    label: 'Motor do Pinga (vodka.exe)',
     shortLabel: 'vodka.exe',
     ext: 'exe',
     help: 'Path to vodka.exe',
@@ -292,6 +292,12 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'discordPresence',
+    label: 'Presença no Discord',
+    description: 'Mostra "Jogando Grand Theft Auto VI" no seu perfil do Discord, com o tempo de jogo, enquanto o jogo roda. Precisa do Discord aberto no PC. Desligue para não mostrar nada.',
+    control: 'toggle',
+  },
+  {
     key: 'antiLag',
     label: 'AMD Anti-Lag 2',
     description: 'Menos atraso entre o controle ou o mouse e a tela: o driver da AMD segura o jogo logo antes de ler a entrada. Fica de lado com geração de quadros. Precisa do Adrenalin 24 ou mais novo.',
@@ -299,14 +305,14 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'deferLists',
-    label: 'Listas diferidas (VODKA 0.5.0)',
+    label: 'Listas diferidas',
     description: 'Traduz as listas de comando em threads próprias: é de onde vem o ganho de CPU da 0.5.0. Só roda no processador. Desligue se notar travadas ou quedas.',
     control: 'toggle',
   },
   {
     key: 'asyncCompute',
     label: 'Async compute (experimental na AMD)',
-    description: 'Fila de compute assíncrona da VODKA 0.5.0, medida só em NVIDIA. Desligado por padrão na AMD; se ligar e a placa cair (device removed), desligue de novo e reinicie o PC.',
+    description: 'Fila de compute assíncrona do motor, medida só em NVIDIA. Desligado por padrão na AMD; se ligar e a placa cair (device removed), desligue de novo e reinicie o PC.',
     control: 'toggle',
   },
   {
@@ -444,6 +450,7 @@ export const graphicsTabFields: string[] = [
   'antiLag',
   'vramSaver',
   'waterFix',
+  'discordPresence',
   'frame_rate',
   'texture_detail',
   'gamma',
@@ -454,7 +461,7 @@ export const graphicsTabFields: string[] = [
 export const dualsenseFields: string[] = ['keyboardMouse', 'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics']
 
 /** Post-processing & screen effect toggles shown under Graphics.
- *  Sherex AMD: the others (depth of field, vignettes, dark edges, heat haze) depend on VODKA's own
+ *  Sherex AMD: the others (depth of field, vignettes, dark edges, heat haze) depend on Pinga's own
  *  shader translator, which the larp AMD translator replaces, so they are not shown. */
 export const postfxFields: string[] = ['motion_blur']
 
@@ -500,9 +507,9 @@ export const friendlyDescriptions: Record<string, string> = {
   display_mode: 'Borderless fills the whole monitor with Direct Flip and instant Alt+Tab (default). Windowed uses a standard movable frame. Alt+Enter toggles anytime.',
   hdr: 'HDR10 output (BT.2020 PQ). Requires Windows HDR enabled on an HDR display; falls back cleanly to SDR otherwise (applies on next launch).',
   resolution: 'Output display resolution.',
-  frame_rate: 'Target frame-rate cap. Leave Auto or pick 60 for smooth pacing.',
+  frame_rate: 'Frame-rate cap. 120 and No limit lift it (with frame generation the screen gets up to twice the frames). Auto or 60 keep the old pacing.',
   upscaler: 'Render at a lower internal resolution and reconstruct cleanly with DLSS, FSR, or XeSS.',
-  upscaler_mode: 'Higher quality renders more native pixels; Performance gives more FPS. Native / DLAA renders at full resolution for the best image (Series X only, needs the most VRAM).',
+  upscaler_mode: 'Higher quality renders more native pixels; Performance gives more FPS. Native / DLAA renders at full resolution for the best image (DLAA with DLSS, Native AA with FSR; on Series S experimental, up to 1440p; needs the most VRAM).',
   ray_reconstruction: 'Replaces built-in spatial RT denoisers with NVIDIA DLSS Ray Reconstruction (Preset F). Requires nvngx_dlssd.dll in Runtimes.',
   upscaler_sharpening: 'Post-upscale sharpening strength (HDR-safe AMD RCAS/CAS for DLSS, built-in RCAS for FSR).',
   upscaler_sharpener: 'DLSS sharpening filter: RCAS prevents halos and damps RT grain (default); CAS adds extra micro-contrast pop.',
@@ -545,6 +552,8 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '30', label: '30' },
     { value: '40', label: '40' },
     { value: '60', label: '60' },
+    { value: '120', label: '120' },
+    { value: 'unlimited', label: 'No limit' },
   ],
   upscaler: [
     { value: 'default', label: 'Auto' },

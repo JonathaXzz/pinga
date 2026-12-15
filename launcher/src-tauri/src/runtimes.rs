@@ -30,7 +30,18 @@ impl Member {
             sha256,
         }
     }
+
+    /// Pinga: a file vouched for by its archive's pin alone (no SHA-256 of its own here): taken
+    /// only from that archive once its hash matched, never from a loose file. Its hash is then
+    /// written to the folder's [`PINS`] list, which [`status`] checks it against later.
+    const fn archived(name: &'static str, in_archive: &'static str) -> Self {
+        Self::new(name, in_archive, "")
+    }
 }
+
+/// Pinga: the SHA-256 of each [`Member::archived`] file as it was installed, one
+/// `<sha256>  <name>` line each, in the package's folder.
+const PINS: &str = ".pinga-pins.sha256";
 
 enum Source {
     Archive {
@@ -242,6 +253,22 @@ const PACKAGES: &[Package] = &[
         ],
     },
     Package {
+        id: "dittosr",
+        title: "DittoSR 0.7.1",
+        detail: "A light temporal upscaler (Vancete/DittoSR, MIT) in place of AMD's FSR: pick DittoSR under \"FSR upscaler\". Frame generation stays on AMD's FSR.",
+        folder: "dittosr",
+        source: Source::Archive {
+            url: "https://github.com/Vancete/DittoSR/releases/download/v0.7.1/DittoSR.zip",
+            // GitHub's own digest of the release asset.
+            pin: Some("bcae6a9dfb095b5c3a081d7eed49c80cc336a80bcab0cc16aa1fa32f28b3cee2"),
+        },
+        members: &[
+            Member::archived("amd_fidelityfx_dx12.dll", "DittoSR/build/amd_fidelityfx_dx12.dll"),
+            Member::archived("LICENSE", "DittoSR/LICENSE"),
+            Member::archived("THIRD-PARTY-NOTICES.md", "DittoSR/THIRD-PARTY-NOTICES.md"),
+        ],
+    },
+    Package {
         id: "streamline",
         title: "NVIDIA Streamline 2.14.16",
         detail: "Native DLSS frame generation and Reflex (RTX 40/50 native; RTX 20/30 with MFG-Unlocker).",
@@ -359,19 +386,41 @@ fn verify(actual: &str, expected: &str, file: &str) -> Result<()> {
     Ok(())
 }
 
+/// Pinga: the hashes [`PINS`] in `dir` lists, by file name.
+fn read_pins(dir: &Path) -> std::collections::HashMap<String, String> {
+    fs::read_to_string(dir.join(PINS))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_once("  "))
+        .map(|(sha, name)| (name.trim().to_owned(), sha.trim().to_owned()))
+        .collect()
+}
+
+/// The SHA-256 a member's file must have: its own, or for an [`Member::archived`] one the hash
+/// [`PINS`] says it was installed with (none: not verified).
+fn expected_sha<'a>(member: &'a Member, pins: &'a std::collections::HashMap<String, String>) -> Option<&'a str> {
+    if member.sha256.is_empty() {
+        pins.get(member.name).map(String::as_str)
+    } else {
+        Some(member.sha256)
+    }
+}
+
 fn status(root: &Path, package: &Package) -> Status {
     let dir = root.join(package.folder);
+    let pins = read_pins(&dir);
     let mut missing = Vec::new();
     let mut mismatched = Vec::new();
     for member in package.members {
         let file = dir.join(member.name);
         if !file.is_file() {
             missing.push(member.name);
-        } else if !File::open(file)
-            .ok()
-            .and_then(|file| hash(file).ok())
-            .is_some_and(|actual| actual.eq_ignore_ascii_case(member.sha256))
-        {
+        } else if !expected_sha(member, &pins).is_some_and(|expected| {
+            File::open(file)
+                .ok()
+                .and_then(|file| hash(file).ok())
+                .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
+        }) {
             mismatched.push(member.name);
         }
     }
@@ -459,7 +508,18 @@ fn download(
     Ok(file)
 }
 
-fn stage(mut source: impl Read, parent: &Path, member: &Member) -> Result<NamedTempFile> {
+fn stage(source: impl Read, parent: &Path, member: &Member) -> Result<NamedTempFile> {
+    stage_from(source, parent, member, false)
+}
+
+/// [`stage`], with `archive_pinned`: the source is a member of an archive whose pin matched,
+/// which is what vouches for an [`Member::archived`] file (refused otherwise).
+fn stage_from(mut source: impl Read, parent: &Path, member: &Member, archive_pinned: bool) -> Result<NamedTempFile> {
+    ensure!(
+        !member.sha256.is_empty() || archive_pinned,
+        "{} is installed only from its pinned archive",
+        member.name
+    );
     // Stage on the runtime filesystem so persisting into a subdirectory is atomic.
     let mut output = NamedTempFile::new_in(parent)?;
     let bytes = std::io::copy(&mut source.by_ref().take(MAX_MEMBER + 1), &mut output)?;
@@ -469,7 +529,9 @@ fn stage(mut source: impl Read, parent: &Path, member: &Member) -> Result<NamedT
         member.name
     );
     output.seek(SeekFrom::Start(0))?;
-    verify(&hash(&mut output)?, member.sha256, member.name)?;
+    if !member.sha256.is_empty() {
+        verify(&hash(&mut output)?, member.sha256, member.name)?;
+    }
     output.as_file().sync_all()?;
     Ok(output)
 }
@@ -493,12 +555,14 @@ fn extract<'a>(
             let entry = archive
                 .by_name(member.in_archive)
                 .with_context(|| format!("Finding {} in the runtime archive", member.in_archive))?;
-            Ok((member, stage(entry, parent, member)?))
+            Ok((member, stage_from(entry, parent, member, pin.is_some())?))
         })
         .collect()
 }
 
 fn commit(dir: &Path, staged: Staged<'_>) -> Result<()> {
+    let mut pins = read_pins(dir);
+    let mut pinned = false;
     for (member, file) in staged {
         let destination = dir.join(member.name);
         if let Some(parent) = destination.parent() {
@@ -506,6 +570,15 @@ fn commit(dir: &Path, staged: Staged<'_>) -> Result<()> {
         }
         file.persist(&destination)
             .with_context(|| format!("Installing {}", destination.display()))?;
+        if member.sha256.is_empty() {
+            pins.insert(member.name.to_owned(), hash(File::open(&destination)?)?);
+            pinned = true;
+        }
+    }
+    if pinned {
+        let mut lines: Vec<String> = pins.iter().map(|(name, sha)| format!("{sha}  {name}\n")).collect();
+        lines.sort();
+        fs::write(dir.join(PINS), lines.concat())?;
     }
     Ok(())
 }
@@ -646,6 +719,22 @@ mod tests {
         assert_eq!(
             fs::read(temp.path().join(member.name)).unwrap().as_slice(),
             b"abc"
+        );
+    }
+
+    /// Pinga: a file vouched for by its archive alone is refused from anywhere else, and once
+    /// installed from the archive it is verified against the hash recorded then.
+    #[test]
+    fn an_archived_member_comes_only_from_its_pinned_archive() {
+        let temp = tempfile::tempdir().unwrap();
+        let member = Member::archived("sample.dll", "");
+        assert!(stage(&b"abc"[..], temp.path(), &member).is_err());
+        let staged = stage_from(&b"abc"[..], temp.path(), &member, true).unwrap();
+        commit(temp.path(), vec![(&member, staged)]).unwrap();
+        let pins = read_pins(temp.path());
+        assert_eq!(
+            expected_sha(&member, &pins),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
     }
 
