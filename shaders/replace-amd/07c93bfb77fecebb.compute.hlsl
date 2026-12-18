@@ -20,6 +20,12 @@
 // Departures from the console code: the include's (the t range, the stop counting candidates where the
 // walk counts the wave's passes) and a heap slot past
 // the title's area, which is not traced.
+// Pinga 1.4.6 (Vodka issue #2806, from its shaders/replace): the shadow-mask atlas byte is the layer's
+// layout, round(63 sqrt(v)) << 2 | min(class, 3), where the console's is min(class, 3) << 6 | round(63 sqrt(v)),
+// in every store and read of it here; the tiled lighting reads the byte as a plain visibility (byte / 255),
+// which the console's layout breaks into blocks and holes. The other replacements of the same atlas and its two
+// translated writers (e6ac855a4cddb16d and eb9a057a81d18c42, crates/larp-shader/src/emit/by_hash/code.rs) take
+// the same layout.
 #include "view_heap_layout.hlsli"
 
 static uint _15973;
@@ -42,6 +48,10 @@ struct SPIRV_Cross_Input
 };
 
 groupshared uint _79[1155];
+// Pinga 1.4.6: the two waves of 32 of a group of 64 join their reductions here
+// (8 words for each half), as the console's single wave of 64 did.
+groupshared uint _pinga_join[16];
+groupshared uint _pinga_any[2];
 
 #include "trace_shadow_rays.hlsli"
 
@@ -3483,7 +3493,15 @@ void comp_main()
         uint4 _13674 = WaveActiveBallot(4294967295u == _13667);
         uint _13675 = _13674.x;
         bool _13676 = _150 >= 32u;
-        bool _13684 = uint((countbits(_13676 ? 0u : _13675) + countbits(_13676 ? _13675 : 0u)) != 0u) != 0u;
+        bool _13684w = uint((countbits(_13676 ? 0u : _13675) + countbits(_13676 ? _13675 : 0u)) != 0u) != 0u;
+        // Pinga 1.4.6: "any lane of the group of 64", as the console's one wave had it; each wave of 32
+        // saw only its half, and the two halves then wrote different values to the tile's flag below.
+        if (WaveIsFirstLane())
+        {
+            _pinga_any[_13676 ? 1u : 0u] = _13684w ? 1u : 0u;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        bool _13684 = (_pinga_any[0u] | _pinga_any[1u]) != 0u;
         uint _13690 = min(asuint(asfloat(_54.Load<uint>((_180 >> 2u) * 4 + 0))), NULL_SLOT);
         uint _13697 = min(asuint(asfloat(_54.Load<uint>((_254 >> 2u) * 4 + 0))), NULL_SLOT);
         uint _13703 = (_13636 >> 21u) & 1u;
@@ -3729,11 +3747,11 @@ void comp_main()
                         uint _14192 = _14191 ? (1u + _14187) : _14187;
                         uint _14197 = (_14167 <= (_14191 ? (_14190 - _14167) : _14190)) ? (1u + _14192) : _14192;
                         uint _14207 = asuint(heap_tex2d(min(asuint(asfloat(_54.Load<uint>((min((((_116 + 224u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2((((_14012 ^ 4u) + 4u) * (_14142 - (_14197 * _14167))) + (7u & _14054), (_14197 << 3u) + _14094), 0u)).x);
-                        float _14212 = float((63u & _14207) & 255u);
+                        float _14212 = float((_14207 >> 2u) & 255u);
                         precise float _14213 = 0.01587301678955554962158203125f * _14212;
                         float _14216 = (_14212 == 0.0f) ? 0.0f : _14213;
                         precise float _14220 = _14216 * _14216;
-                        _15970 = asuint(float(((_14207 >> 6u) & 3u) & 255u));
+                        _15970 = asuint(float((_14207 & 3u) & 255u));
                         _15971 = asuint((_14216 == 0.0f) ? 0.0f : _14220);
                     }
                     else
@@ -3920,19 +3938,43 @@ void comp_main()
         uint _14792 = WaveReadLaneAt(_14790, _14791);
         uint4 _14795 = WaveActiveBallot(!(_14792 == _14790));
         uint _14796 = _14795.x;
-        uint _14803 = ((countbits(_13676 ? 0u : _14796) + countbits(_13676 ? _14796 : 0u)) != 0u) ? 0u : 1u;
-        bool _14804 = _14803 != 0u;
+        uint _14803w = ((countbits(_13676 ? 0u : _14796) + countbits(_13676 ? _14796 : 0u)) != 0u) ? 0u : 1u;
         uint _14805 = WaveReadLaneAt(_14767, _14791);
         bool _14806 = _14805 == _14767;
         uint4 _14808 = WaveActiveBallot(!_14806);
         uint _14809 = _14808.x;
-        bool _14818 = (((countbits(_13676 ? 0u : _14809) + countbits(_13676 ? _14809 : 0u)) != 0u) ? 0u : 1u) != 0u;
-        uint _14819 = WaveActiveMin(_14767);
-        float _14820 = WaveActiveSum(_14769);
-        float _14821 = WaveActiveSum((_14769 == 0.0f) ? 0.0f : _14786);
+        uint _14818w = ((countbits(_13676 ? 0u : _14809) + countbits(_13676 ? _14809 : 0u)) != 0u) ? 0u : 1u;
+        uint _14819w = WaveActiveMin(_14767);
+        float _14820w = WaveActiveSum(_14769);
+        float _14821w = WaveActiveSum((_14769 == 0.0f) ? 0.0f : _14786);
         precise float _14822 = 1.0f / _13642;
         precise float _14827 = _13625 * _14822;
-        float _14836 = WaveActiveMin(asfloat((((-1000.0f) < _13599) || ((-1000.0f) > _13599)) ? asuint(((_13625 == 0.0f) || (_14822 == 0.0f)) ? 0.0f : _14827) : 1176256512u));
+        float _14836w = WaveActiveMin(asfloat((((-1000.0f) < _13599) || ((-1000.0f) > _13599)) ? asuint(((_13625 == 0.0f) || (_14822 == 0.0f)) ? 0.0f : _14827) : 1176256512u));
+        // Pinga 1.4.6: the console ran this group of 64 as one wave of 64, so its sums, minimums
+        // and "every lane the same" tests covered the whole 8x8 tile; here it runs as two waves
+        // of 32 and each saw half of it (thread 0 then divided half a sum by 64). Each half puts
+        // its results down, and every thread reads both: the tile's mean and variance, its
+        // minimums and its uniformity are the console's again (the Bogdy review, 07c93bfb).
+        uint _pinga_at = _13676 ? 8u : 0u;
+        if (WaveIsFirstLane())
+        {
+            _pinga_join[_pinga_at + 0u] = asuint(_14820w);
+            _pinga_join[_pinga_at + 1u] = asuint(_14821w);
+            _pinga_join[_pinga_at + 2u] = _14819w;
+            _pinga_join[_pinga_at + 3u] = asuint(_14836w);
+            _pinga_join[_pinga_at + 4u] = _14803w;
+            _pinga_join[_pinga_at + 5u] = _14818w;
+            _pinga_join[_pinga_at + 6u] = _14792;
+            _pinga_join[_pinga_at + 7u] = _14805;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        float _14820 = asfloat(_pinga_join[0u]) + asfloat(_pinga_join[8u]);
+        float _14821 = asfloat(_pinga_join[1u]) + asfloat(_pinga_join[9u]);
+        uint _14819 = min(_pinga_join[2u], _pinga_join[10u]);
+        float _14836 = min(asfloat(_pinga_join[3u]), asfloat(_pinga_join[11u]));
+        uint _14803 = ((_pinga_join[4u] != 0u) && (_pinga_join[12u] != 0u) && (_pinga_join[6u] == _pinga_join[14u])) ? 1u : 0u;
+        bool _14804 = _14803 != 0u;
+        bool _14818 = (_pinga_join[5u] != 0u) && (_pinga_join[13u] != 0u) && (_pinga_join[7u] == _pinga_join[15u]);
         uint _14842 = ((10000.0f < _14836) || (10000.0f > _14836)) ? asuint(_14836) : 0u;
         float _14843 = asfloat(_14842);
         uint4 _14849 = WaveActiveBallot((_14803 == 0u) && (4.0f < float(uint(_14843))));
@@ -4091,7 +4133,7 @@ void comp_main()
             uint _15235 = (_15199 <= WaveReadLaneFirst(_15227 ? (_15226 - _15199) : _15226)) ? (_15231 + 1u) : _15231;
             uint _15252 = (_15235 << 3u) + _200;
             uint _15254 = (((4u & (~(_141 << 2u))) + 4u) * (_15168 - (_15235 * _15199))) + _197;
-            float _15255 = asfloat((((3u < _15166) ? 3u : _15166) << 6u) | uint(mad(63.0f, sqrt((_15157 == 0.0f) ? 0.0f : _15161), 0.5f)));
+            float _15255 = asfloat((uint(mad(63.0f, sqrt((_15157 == 0.0f) ? 0.0f : _15161), 0.5f)) << 2u) | ((3u < _15166) ? 3u : _15166));
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_116 + 576u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_15254, _15252)] = _15255.xxxx;
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_116 + 608u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_15254, _15252)] = _15255.xxxx;
         }

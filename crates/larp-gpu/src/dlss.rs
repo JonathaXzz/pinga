@@ -151,8 +151,9 @@ pub fn render_pools_ready(width: u32, height: u32) {
 /// Series S needs the enlarged pools even when the output is a stock size.
 /// Limit native mode to the output presets through 1440p.
 /// Pinga 1.4.5: FSR (and DittoSR through it) answers native on Series S too, as on Series X
-/// (Native AA, the render on whole 16x16 tiles: 1920x1072 at 1080p, no bigger than the output the
-/// pools were enlarged and the back buffers budgeted for). The title's own upscaler still cannot.
+/// (Native AA, no bigger than the output the pools were enlarged and the back buffers budgeted
+/// for; 1.4.6: the output rectangle itself, 1920x1080 at 1080p). The title's own upscaler still
+/// cannot.
 fn native_allowed(console: Console, upscaler: u32, output: Option<(u32, u32)>) -> bool {
     console == Console::SeriesX
         || (matches!(upscaler, DLSS | FSR)
@@ -388,7 +389,10 @@ fn scaled_size(width: i32, height: i32, scale: f32, backend: u32) -> (i32, i32) 
     // Scaled render targets must agree with the number of full 16x16 tiles.
     // For example, 3440x1440 Balanced rounded to 1995x835 in 0.6.2 (#807).
     // Native DLAA uses the output rectangle itself, including 1080-line modes.
-    let unit = if backend == DLSS && scale == 1.0 { 1 } else { GRID };
+    // Pinga 1.4.6: so does FSR Native AA (1920x1080 at 1080p, was 1920x1072 on
+    // whole tiles and stretched by 8 lines): the title's targets at the output
+    // size are the ones DLAA already renders to.
+    let unit = if matches!(backend, DLSS | FSR) && scale == 1.0 { 1 } else { GRID };
     let side = |output: i32| {
         let lines = (f64::from(output) * f64::from(scale) / f64::from(unit)).round() as i32;
         lines.min(output / unit).max(1) * unit
@@ -2077,7 +2081,9 @@ mod tests {
         }
         // Pinga 1.4.5: FSR native AA on Series S, only with the pools checked for this output.
         assert_eq!(resolved_scale(1.0, s, FSR, Some((1920, 1080))), 1.0);
-        assert_eq!(scaled_size(1920, 1080, 1.0, FSR), (1920, 1072));
+        // Pinga 1.4.6: the output rectangle itself, as DLAA.
+        assert_eq!(scaled_size(1920, 1080, 1.0, FSR), (1920, 1080));
+        assert_eq!(scaled_size(1920, 1080, 0.77, FSR), (1472, 832));
         for output in [None, Some((3840, 2160))] {
             assert_eq!(resolved_scale(1.0, s, FSR, output), QUALITY);
         }

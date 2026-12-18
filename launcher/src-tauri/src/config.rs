@@ -239,6 +239,8 @@ impl Config {
             .filter(|dir| !dir.as_os_str().is_empty())
             .flat_map(|dir| {
                 [
+                    dir.join(ENGINE_EXE),
+                    dir.join("bin").join(ENGINE_EXE),
                     dir.join("vodka.exe"),
                     dir.join("bin").join("vodka.exe"),
                     dir.join("larp.exe"),
@@ -423,7 +425,7 @@ pub fn writable_dir(path: &Path) -> Result<PathBuf> {
     ensure!(resolved.is_dir(), "{} is a file", parent.display());
     ensure!(
         !is_in_source_tree(&resolved),
-        "Choose a folder outside the LARP source tree"
+        "Choose a folder outside the Pinga source tree"
     );
     Ok(path)
 }
@@ -440,6 +442,7 @@ pub fn is_launcher_exe(path: &Path) -> bool {
         .and_then(|n| n.to_str())
         .is_some_and(|n| {
             n.eq_ignore_ascii_case("vodka-launcher.exe")
+                || n.eq_ignore_ascii_case("pinga.exe")
                 || n.eq_ignore_ascii_case("larp-launcher.exe")
                 || n.eq_ignore_ascii_case("sherex-launcher.exe")
         });
@@ -466,11 +469,11 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
                     && path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
-                "Select the Pinga engine (vodka.exe)"
+                "Select the Pinga engine ({ENGINE_EXE})"
             );
             ensure!(
                 !is_launcher_exe(path),
-                "That is the launcher itself (vodka-launcher.exe). Select vodka.exe instead."
+                "That is the launcher itself (Pinga.exe). Select {ENGINE_EXE} instead."
             );
         }
         "dataDir" => {
@@ -512,28 +515,35 @@ pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
     migrate_core_exe_path(paths, beside) || changed
 }
 
+/// Pinga 1.4.6: the engine's file name (older installs: `vodka.exe`, before that `larp.exe`).
+pub const ENGINE_EXE: &str = "PingaMotor.exe";
+
 fn migrate_core_exe_path(paths: &mut Paths, beside: Option<&Path>) -> bool {
     let is_legacy_name = paths
         .larp_exe
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("larp.exe"));
+        .is_some_and(|n| n.eq_ignore_ascii_case("larp.exe") || n.eq_ignore_ascii_case("vodka.exe"));
     if is_legacy_name
         && let Some(parent) = paths.larp_exe.parent()
     {
-        let sibling = parent.join("vodka.exe");
-        if sibling.is_file() {
-            paths.larp_exe = sibling;
-            return true;
+        for name in [ENGINE_EXE, "vodka.exe"] {
+            let sibling = parent.join(name);
+            if sibling.is_file() && sibling != paths.larp_exe {
+                paths.larp_exe = sibling;
+                return true;
+            }
         }
     }
     if (paths.larp_exe.as_os_str().is_empty() || !paths.larp_exe.is_file())
         && let Some(dir) = beside
     {
-        let beside_vodka = dir.join("vodka.exe");
-        if beside_vodka.is_file() {
-            paths.larp_exe = beside_vodka;
-            return true;
+        for name in [ENGINE_EXE, "vodka.exe"] {
+            let beside_engine = dir.join(name);
+            if beside_engine.is_file() {
+                paths.larp_exe = beside_engine;
+                return true;
+            }
         }
     }
     false
@@ -626,6 +636,22 @@ mod tests {
         };
         assert!(migrate_core_exe(&mut paths, None));
         assert_eq!(paths.larp_exe, vodka);
+    }
+
+    #[test]
+    fn migrates_vodka_exe_to_the_pinga_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let vodka = dir.path().join("vodka.exe");
+        let pinga = dir.path().join(ENGINE_EXE);
+        fs::write(&vodka, b"old").unwrap();
+        let mut paths = Paths {
+            larp_exe: vodka.clone(),
+            ..Paths::default()
+        };
+        assert!(!migrate_core_exe(&mut paths, None), "only vodka.exe there: kept");
+        fs::write(&pinga, b"new").unwrap();
+        assert!(migrate_core_exe(&mut paths, None));
+        assert_eq!(paths.larp_exe, pinga);
     }
 
     #[test]

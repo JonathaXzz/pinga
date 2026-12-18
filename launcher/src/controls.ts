@@ -19,10 +19,10 @@ export const pathFields: PathFieldMeta[] = [
   },
   {
     key: 'larpExe',
-    label: 'Motor do Pinga (vodka.exe)',
-    shortLabel: 'vodka.exe',
+    label: 'Motor do Pinga (PingaMotor.exe)',
+    shortLabel: 'PingaMotor.exe',
     ext: 'exe',
-    help: 'Path to vodka.exe',
+    help: 'Path to PingaMotor.exe',
   },
   {
     key: 'dataDir',
@@ -318,7 +318,7 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'rtHoldFrames',
     label: 'Segurar ray tracing ao entrar no mundo',
-    description: 'Quadros sem ray tracing a cada entrada no mundo (as AMD travavam ali). Padrão do Sherex: 300.',
+    description: 'Quadros sem ray tracing a cada entrada no mundo (as AMD travavam ali). Padrão do Pinga: 300.',
     control: 'integer',
     min: 0,
     placeholder: '300',
@@ -469,7 +469,7 @@ export const postfxFields: string[] = ['motion_blur']
 export const worldFields: string[] = ['draw_scale', 'crowd_density', 'traffic_density']
 
 /** Dedicated Upscaling & Frame Gen tab fields. */
-/** Sherex AMD: NVIDIA-only fields (DLSS preset/INT8, Ray Reconstruction, MFG-Unlocker, Reflex) hidden. */
+/** Pinga: AMD only. NVIDIA fields (DLSS preset/INT8, Ray Reconstruction, MFG-Unlocker, Reflex) are not offered. */
 export const upscalingTabFields: string[] = [
   'upscaler',
   'upscaler_mode',
@@ -508,14 +508,11 @@ export const friendlyDescriptions: Record<string, string> = {
   hdr: 'HDR10 output (BT.2020 PQ). Requires Windows HDR enabled on an HDR display; falls back cleanly to SDR otherwise (applies on next launch).',
   resolution: 'Output display resolution.',
   frame_rate: 'Frame-rate cap. 120 and No limit lift it (with frame generation the screen gets up to twice the frames). Auto or 60 keep the old pacing.',
-  upscaler: 'Render at a lower internal resolution and reconstruct cleanly with DLSS, FSR, or XeSS.',
-  upscaler_mode: 'Higher quality renders more native pixels; Performance gives more FPS. Native / DLAA renders at full resolution for the best image (DLAA with DLSS, Native AA with FSR; on Series S experimental, up to 1440p; needs the most VRAM).',
-  ray_reconstruction: 'Replaces built-in spatial RT denoisers with NVIDIA DLSS Ray Reconstruction (Preset F). Requires nvngx_dlssd.dll in Runtimes.',
-  upscaler_sharpening: 'Post-upscale sharpening strength (HDR-safe AMD RCAS/CAS for DLSS, built-in RCAS for FSR).',
-  upscaler_sharpener: 'DLSS sharpening filter: RCAS prevents halos and damps RT grain (default); CAS adds extra micro-contrast pop.',
-  frame_generation: 'Inserts generated frames between rendered frames for smoother motion. 3× and 4× can be picked with any generator; each makes what it can on this GPU (FSR: 2×, and 3×/4× with frames made by Sherex from the motion vectors, experimental; XeSS: 2× on NVIDIA/AMD, up to 4× on Intel Arc; DLSS: up to 4×).',
-  frame_generator: 'DLSS uses NVIDIA Streamline (2×–4×); FSR works on any GPU (2×, 3×/4× with Sherex frames); XeSS runs at 2× on NVIDIA/AMD and 2×–4× on Intel Arc.',
-  reflex: 'Reduces input latency, especially helpful with DLSS Frame Generation.',
+  upscaler: 'Render at a lower internal resolution and reconstruct cleanly with AMD FSR or Intel XeSS.',
+  upscaler_mode: 'Higher quality renders more native pixels; Performance gives more FPS. Native renders at full resolution for the best image (FSR Native AA; on Series S experimental, up to 1440p; needs the most VRAM).',
+  upscaler_sharpening: 'Post-upscale sharpening strength (built-in FSR RCAS, HDR-safe).',
+  frame_generation: 'Inserts generated frames between rendered frames for smoother motion. FSR: 2×, and 3×/4× with frames made by Pinga from the motion vectors (experimental); XeSS: 2× on Radeon.',
+  frame_generator: 'FSR works on any GPU (2×, 3×/4× with Pinga frames); XeSS runs at 2× on Radeon, paced by Intel XeLL.',
   texture_detail: 'Lowering texture detail saves VRAM on 8 GB GPUs.',
   motion_blur: 'Camera and object motion blur.',
   depth_of_field: 'Experimental. Off keeps distant scenes and backgrounds sharp (applies on next launch).',
@@ -558,17 +555,8 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   upscaler: [
     { value: 'default', label: 'Auto' },
     { value: 'off', label: 'Off' },
-    { value: 'dlss', label: 'DLSS' },
     { value: 'fsr', label: 'FSR' },
     { value: 'xess', label: 'XeSS' },
-  ],
-  ray_reconstruction: [
-    { value: 'off', label: 'Off', matches: ['default', 'off'] },
-    { value: 'on', label: 'On' },
-  ],
-  upscaler_sharpener: [
-    { value: 'default', label: 'RCAS', matches: ['default', 'rcas'] },
-    { value: 'cas', label: 'CAS' },
   ],
   frame_generation: [
     { value: 'default', label: 'Off', matches: ['default', 'off'] },
@@ -578,15 +566,8 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   ],
   frame_generator: [
     { value: 'default', label: 'Auto' },
-    { value: 'dlss', label: 'DLSS' },
     { value: 'fsr', label: 'FSR' },
     { value: 'xess', label: 'XeSS' },
-  ],
-  reflex: [
-    { value: 'default', label: 'Auto' },
-    { value: 'off', label: 'Off' },
-    { value: 'on', label: 'On' },
-    { value: 'boost', label: 'Boost' },
   ],
   texture_detail: [
     { value: 'default', label: 'Full', matches: ['default', 'full'] },

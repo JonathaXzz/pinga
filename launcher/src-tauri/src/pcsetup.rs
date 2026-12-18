@@ -401,7 +401,7 @@ fn check_nvprofile(facts: &Facts, exe: &Path, root: &Path) -> Option<Check> {
     let title = "NVIDIA shader cache profile";
     let code = command(exe).current_dir(root).arg("nvprofile").status().ok()?.code();
     Some(match code {
-        Some(0) => Check::new("nvprofile", title, Status::Ok, "The driver's shader heap is raised for vodka.exe (fewer 0x887A0005 device resets)."),
+        Some(0) => Check::new("nvprofile", title, Status::Ok, "The driver's shader heap is raised for PingaMotor.exe (fewer 0x887A0005 device resets)."),
         Some(2) => Check::new("nvprofile", title, Status::Warn, "The driver's shader heap is at its default 512 MB: 8 GB cards can hit 0x887A0005 device resets.")
             .fix("Apply NVIDIA profile", true, false),
         _ => Check::new("nvprofile", title, Status::Info, "Could not be checked."),
@@ -416,7 +416,7 @@ fn check_gpu_preference(facts: &Facts, exe: &Path) -> Option<Check> {
     if facts.adapters < 2 || !exe.is_file() {
         return None;
     }
-    let title = "GPU used by vodka.exe";
+    let title = "GPU used by PingaMotor.exe";
     Some(if gpu_pref_value(exe).is_some_and(|v| v.contains("GpuPreference=2")) {
         Check::new("gpupref", title, Status::Ok, "Set to High performance.")
     } else {
@@ -476,7 +476,7 @@ pub fn resolve_shader_replace_dir(config: &Config, root: &Path) -> Option<PathBu
     if !config.paths.shader_replace.as_os_str().is_empty() {
         return config.paths.shader_replace.is_dir().then(|| config.paths.shader_replace.clone());
     }
-    // Sherex AMD: the AMD replacement shaders' folder beside vodka.exe (as `prepare_command` uses).
+    // Sherex AMD: the AMD replacement shaders' folder beside PingaMotor.exe (as `prepare_command` uses).
     let source_shaders = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace-amd");
     [root.join("shader-replace-amd-wide"), source_shaders]
         .into_iter()
@@ -529,7 +529,7 @@ fn check_shader_replace(config: &Config, root: &Path) -> Check {
             "shaders",
             title,
             Status::Bad,
-            "Missing shader-replace folder next to vodka.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.",
+            "Missing shader-replace folder next to PingaMotor.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.",
         );
     };
     let audit = audit_shader_replace(&dir);
@@ -712,7 +712,7 @@ pub fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
             if !status.success() {
                 bail!("Windows refused the GPU preference.");
             }
-            Ok("vodka.exe now runs on the High performance GPU.".into())
+            Ok("PingaMotor.exe now runs on the High performance GPU.".into())
         }
         "shaders" => {
             let dir = resolve_shader_replace_dir(config, root)
@@ -774,8 +774,8 @@ mod tests {
         let text = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\...\\GraphicsDrivers\r\n    HwSchMode    REG_DWORD    0x2\r\n\r\n";
         assert_eq!(parse_reg_value(text, "HwSchMode").as_deref(), Some("0x2"));
         assert_eq!(dword("0x2"), Some(2));
-        let text = "    F:\\Games\\vodka.exe    REG_SZ    GpuPreference=2;\r\n";
-        assert_eq!(parse_reg_value(text, "F:\\Games\\vodka.exe").as_deref(), Some("GpuPreference=2;"));
+        let text = "    F:\\Games\\PingaMotor.exe    REG_SZ    GpuPreference=2;\r\n";
+        assert_eq!(parse_reg_value(text, "F:\\Games\\PingaMotor.exe").as_deref(), Some("GpuPreference=2;"));
     }
 
     #[test]

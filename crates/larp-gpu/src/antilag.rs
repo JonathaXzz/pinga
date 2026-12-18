@@ -19,10 +19,14 @@
 //! pictures itself, so Anti-Lag 2 stands aside while a generator runs.
 //!
 //! `LARP_ANTILAG=0` keeps it off; on is the default on an AMD card.
+//!
+//! Pinga 1.4.6: the settings menu's `anti_lag` (in the place of NVIDIA
+//! Reflex) turns it on or off while the title runs ([`ask`]); without a
+//! choice there, the launcher's `LARP_ANTILAG` stands.
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
 use windows::core::{GUID, Interface};
@@ -87,6 +91,40 @@ fn asked() -> bool {
     })
 }
 
+/// Pinga 1.4.6: the settings menu's choice: 0 none (the launcher's
+/// `LARP_ANTILAG` stands), 1 on, 2 off.
+static USER: AtomicU8 = AtomicU8::new(0);
+
+/// The settings menu's choice (`None`: the launcher's). Takes effect at the next game tick.
+pub fn ask(on: Option<bool>) {
+    USER.store(
+        match on {
+            None => 0,
+            Some(true) => 1,
+            Some(false) => 2,
+        },
+        Relaxed,
+    );
+}
+
+/// The settings menu's choice (`None`: none, the launcher's stands).
+pub fn menu_choice() -> Option<bool> {
+    match USER.load(Relaxed) {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether Anti-Lag 2 is wanted now: the menu's choice, else the launcher's.
+fn wanted() -> bool {
+    match USER.load(Relaxed) {
+        1 => true,
+        2 => false,
+        _ => asked(),
+    }
+}
+
 static MADE: OnceLock<Result<Api, String>> = OnceLock::new();
 /// The mode last given to the driver.
 static ON: AtomicBool = AtomicBool::new(false);
@@ -94,15 +132,12 @@ static WAITS: AtomicU64 = AtomicU64::new(0);
 static WAITED_US: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 
-/// The driver's interface, made at the first tick the host device is there.
+/// The driver's interface, made at the first tick it is wanted with the host device there.
 fn api() -> Option<&'static Api> {
-    if !asked() {
-        return None;
-    }
     let made = MADE.get_or_init(|| {
         let made = make();
         match &made {
-            Ok(_) => tracing::info!("AMD Anti-Lag 2: on; the update thread waits before each game tick for as long as the driver says (LARP_ANTILAG=0 turns it off)"),
+            Ok(_) => tracing::info!("AMD Anti-Lag 2: on; the update thread waits before each game tick for as long as the driver says (the menu's AMD Anti-Lag 2 or LARP_ANTILAG=0 turns it off)"),
             Err(e) => tracing::info!("AMD Anti-Lag 2: not available: {e}"),
         }
         made
@@ -158,14 +193,29 @@ fn generating() -> bool {
 /// The title's update thread is about to run a game tick, which reads the
 /// input: the driver's wait.
 pub fn tick_begin() {
+    let wanted = wanted();
+    // Never wanted yet: the driver's interface is not even made.
+    if !wanted && MADE.get().is_none() {
+        return;
+    }
     let Some(api) = api() else { return };
-    let on = !generating();
+    let on = wanted && !generating();
     if ON.swap(on, Relaxed) != on {
         let hr = api.set(on);
         if hr != 0 {
             REFUSED.fetch_add(1, Relaxed);
         }
-        tracing::info!(on, "AMD Anti-Lag 2: {}", if on { "on" } else { "off while frame generation runs" });
+        tracing::info!(
+            on,
+            "AMD Anti-Lag 2: {}",
+            if on {
+                "on"
+            } else if wanted {
+                "off while frame generation runs"
+            } else {
+                "off (the settings menu)"
+            }
+        );
     }
     if !on {
         return;
@@ -186,18 +236,23 @@ pub fn tick_begin() {
 
 /// What Anti-Lag 2 did, for the layer's menu and the log.
 pub fn status() -> String {
-    if !asked() {
-        return "off (LARP_ANTILAG=0)".into();
-    }
+    let wanted = wanted();
     match MADE.get() {
-        None => "waiting for the first game tick".into(),
-        Some(Err(e)) => format!("not available: {e}"),
+        None if !wanted => "Off.".into(),
+        None => "Waiting for the first game tick.".into(),
+        Some(Err(e)) => format!("Not available: {e}."),
         Some(Ok(_)) => {
             let waits = WAITS.load(Relaxed);
             let avg = WAITED_US.load(Relaxed).checked_div(waits).unwrap_or(0);
             format!(
-                "{}; {waits} waits, {:.2} ms on average, {} refused",
-                if ON.load(Relaxed) { "on" } else { "standing aside for frame generation" },
+                "{}; {waits} waits, {:.2} ms on average, {} refused.",
+                if !wanted {
+                    "Off"
+                } else if ON.load(Relaxed) {
+                    "On"
+                } else {
+                    "Standing aside for frame generation"
+                },
                 avg as f64 / 1000.0,
                 REFUSED.load(Relaxed)
             )

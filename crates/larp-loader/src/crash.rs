@@ -42,7 +42,7 @@ pub fn log_crashes_to(file: std::path::PathBuf) {
         std::panic::set_hook(Box::new(move |info| {
             print(info);
             append_to_log(&format!(
-                "larp: panic on thread {:?}: {info}\n{}",
+                "pinga: panic on thread {:?}: {info}\n{}",
                 std::thread::current().name().unwrap_or("?"),
                 title_output()
             ));
@@ -584,7 +584,7 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
     let mut stderr = std::io::stderr();
     let mut line = |l: String| report_line(&mut stderr, &mut text, &l);
     line(format!(
-        "larp: {what} {:#010x} at {}{detail}",
+        "pinga: {what} {:#010x} at {}{detail}",
         code as u32,
         locate(at)
     ));
@@ -930,9 +930,9 @@ mod report_tests {
         assert!(broken.write_all(b"probe").is_err());
 
         let mut text = String::new();
-        report_line(&mut broken, &mut text, "larp: unhandled exception");
+        report_line(&mut broken, &mut text, "pinga: unhandled exception");
         report_line(&mut broken, &mut text, "  #0  module+0x10");
-        assert_eq!(text, "larp: unhandled exception\n  #0  module+0x10\n");
+        assert_eq!(text, "pinga: unhandled exception\n  #0  module+0x10\n");
     }
 
     /// A module image as an MSVC throw describes it: `ThrowInfo` at +0x100,

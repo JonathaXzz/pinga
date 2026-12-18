@@ -33,3 +33,5 @@ node_modules/
 /logs/
 /saves/
 /storage/
+/tools-pinga/logs/
+/target-launcher/

@@ -196,16 +196,16 @@
   "pt": "Preparando <b>shaders</b>"
  },
  {
-  "en": "Set up <b>Sherex</b>",
-  "pt": "Configure o <b>Sherex</b>"
+  "en": "Set up <b>Pinga</b>",
+  "pt": "Configure o <b>Pinga</b>"
  },
  {
   "en": "Ready to <b>play</b>",
   "pt": "Pronto para <b>jogar</b>"
  },
  {
-  "en": "Two steps: point Sherex at the game and at vodka.exe. Everything else is set up for you.",
-  "pt": "Dois passos: indique ao Sherex o jogo e o vodka.exe. O resto é configurado para você."
+  "en": "Two steps: point Pinga at the game and at PingaMotor.exe. Everything else is set up for you.",
+  "pt": "Dois passos: indique ao Pinga o jogo e o PingaMotor.exe. O resto é configurado para você."
  },
  {
   "en": "Checks your PC for the usual causes of crashes and low FPS, and fixes them in one click.",
@@ -448,16 +448,16 @@
   "pt": "Verificando os hashes SHA-256 dos runtimes locais…"
  },
  {
-  "en": "Configure vodka.exe first to inspect runtimes.",
-  "pt": "Configure o vodka.exe primeiro para inspecionar os runtimes."
+  "en": "Configure PingaMotor.exe first to inspect runtimes.",
+  "pt": "Configure o PingaMotor.exe primeiro para inspecionar os runtimes."
  },
  {
   "en": "Not configured",
   "pt": "Não configurado"
  },
  {
-  "en": "Configure vodka.exe to set runtime directory",
-  "pt": "Configure o vodka.exe para definir a pasta de runtimes"
+  "en": "Configure PingaMotor.exe to set runtime directory",
+  "pt": "Configure o PingaMotor.exe para definir a pasta de runtimes"
  },
  {
   "en": "All Runtimes Verified",
@@ -1012,8 +1012,8 @@
   "pt": "Escolha a pasta do jogo"
  },
  {
-  "en": "Locate vodka.exe",
-  "pt": "Localize o vodka.exe"
+  "en": "Locate PingaMotor.exe",
+  "pt": "Localize o PingaMotor.exe"
  },
  {
   "en": "Unlock Native DLSS Frame Generation",
@@ -1148,12 +1148,12 @@
   "pt": "Jogo"
  },
  {
-  "en": "Pinga Core (vodka.exe)",
-  "pt": "Núcleo Pinga (vodka.exe)"
+  "en": "Pinga Core (PingaMotor.exe)",
+  "pt": "Núcleo Pinga (PingaMotor.exe)"
  },
  {
-  "en": "Path to vodka.exe",
-  "pt": "Caminho do vodka.exe"
+  "en": "Path to PingaMotor.exe",
+  "pt": "Caminho do PingaMotor.exe"
  },
  {
   "en": "Data Directory",
@@ -1432,8 +1432,8 @@
   "pt": "Segurar ray tracing ao entrar no mundo"
  },
  {
-  "en": "Frames without ray tracing on each world entry (AMD cards froze there). Sherex default: 300.",
-  "pt": "Quadros sem ray tracing a cada entrada no mundo (as AMD travavam ali). Padrão do Sherex: 300."
+  "en": "Frames without ray tracing on each world entry (AMD cards froze there). Pinga default: 300.",
+  "pt": "Quadros sem ray tracing a cada entrada no mundo (as AMD travavam ali). Padrão do Pinga: 300."
  },
  {
   "en": "Game & Paths",
@@ -3392,16 +3392,16 @@
   "pt": "Esta unidade não existe"
  },
  {
-  "en": "Choose a folder outside the LARP source tree",
-  "pt": "Escolha uma pasta fora da árvore de código do LARP"
+  "en": "Choose a folder outside the Pinga source tree",
+  "pt": "Escolha uma pasta fora da árvore de código do Pinga"
  },
  {
-  "en": "Select the Pinga executable (vodka.exe)",
-  "pt": "Selecione o executável do Pinga (vodka.exe)"
+  "en": "Select the Pinga executable (PingaMotor.exe)",
+  "pt": "Selecione o executável do Pinga (PingaMotor.exe)"
  },
  {
-  "en": "That is the launcher itself (vodka-launcher.exe). Select vodka.exe instead.",
-  "pt": "Esse é o próprio launcher (vodka-launcher.exe). Selecione o vodka.exe."
+  "en": "That is the launcher itself (Pinga.exe). Select PingaMotor.exe instead.",
+  "pt": "Esse é o próprio launcher (Pinga.exe). Selecione o PingaMotor.exe."
  },
  {
   "en": "Select a shader replacement folder",
@@ -3424,8 +3424,8 @@
   "pt": "Já há uma instalação em andamento"
  },
  {
-  "en": "Stop the current LARP operation before installing runtimes",
-  "pt": "Pare a operação atual do LARP antes de instalar runtimes"
+  "en": "Stop the current Pinga operation before installing runtimes",
+  "pt": "Pare a operação atual do Pinga antes de instalar runtimes"
  },
  {
   "en": "Another installation or update is already in progress",
@@ -3500,20 +3500,20 @@
   "pt": "Perfil de heap de shaders do driver NVIDIA ignorado (elevação cancelada ou falhou); continuando a abertura."
  },
  {
-  "en": "The LARP executable needs a parent directory",
-  "pt": "O executável do LARP precisa de uma pasta pai"
+  "en": "The Pinga engine needs a parent directory",
+  "pt": "O motor do Pinga precisa de uma pasta pai"
  },
  {
-  "en": "Pinga Executable is set to vodka-launcher.exe (the launcher itself). Select vodka.exe in Settings -> Game & Paths.",
-  "pt": "O Executável do Pinga está definido como vodka-launcher.exe (o próprio launcher). Selecione o vodka.exe em Configurações -> Jogo e caminhos."
+  "en": "Pinga Executable is set to Pinga.exe (the launcher itself). Select PingaMotor.exe in Settings -> Game & Paths.",
+  "pt": "O Executável do Pinga está definido como Pinga.exe (o próprio launcher). Selecione o PingaMotor.exe em Configurações -> Jogo e caminhos."
  },
  {
   "en": "Creating the shader cache directory",
   "pt": "Criando a pasta do cache de shaders"
  },
  {
-  "en": "Stopping vodka.exe",
-  "pt": "Parando o vodka.exe"
+  "en": "Stopping PingaMotor.exe",
+  "pt": "Parando o PingaMotor.exe"
  },
  {
   "en": "An operation is already running",
@@ -3528,16 +3528,16 @@
   "pt": "Traduzindo shaders no modo de compatibilidade"
  },
  {
-  "en": "This LARP build uses translate --pipelines. Compatibility mode reports shader and pipeline results, and may leave the gameplay cache unchanged.",
-  "pt": "Esta build do LARP usa translate --pipelines. O modo de compatibilidade mostra os resultados de shaders e pipelines, e pode deixar o cache de jogo sem mudanças."
+  "en": "This Pinga build uses translate --pipelines. Compatibility mode reports shader and pipeline results, and may leave the gameplay cache unchanged.",
+  "pt": "Esta build do Pinga usa translate --pipelines. O modo de compatibilidade mostra os resultados de shaders e pipelines, e pode deixar o cache de jogo sem mudanças."
  },
  {
   "en": "Operation canceled",
   "pt": "Operação cancelada"
  },
  {
-  "en": "Starting vodka.exe",
-  "pt": "Iniciando o vodka.exe"
+  "en": "Starting PingaMotor.exe",
+  "pt": "Iniciando o PingaMotor.exe"
  },
  {
   "en": "Game running",
@@ -3774,5 +3774,25 @@
  {
   "en": "No limit",
   "pt": "Sem limite"
+ },
+ {
+  "en": "Render at a lower internal resolution and reconstruct cleanly with AMD FSR or Intel XeSS.",
+  "pt": "Renderiza em resolução interna menor e reconstrói com limpeza via AMD FSR ou Intel XeSS."
+ },
+ {
+  "en": "Higher quality renders more native pixels; Performance gives more FPS. Native renders at full resolution for the best image (FSR Native AA; on Series S experimental, up to 1440p; needs the most VRAM).",
+  "pt": "Mais qualidade renderiza mais pixels nativos; Desempenho dá mais FPS. Nativo renderiza em resolução total para a melhor imagem (FSR Native AA; no Series S é experimental, até 1440p; exige mais VRAM)."
+ },
+ {
+  "en": "Post-upscale sharpening strength (built-in FSR RCAS, HDR-safe).",
+  "pt": "Força da nitidez pós-upscale (o RCAS integrado do FSR, seguro para HDR)."
+ },
+ {
+  "en": "Inserts generated frames between rendered frames for smoother motion. FSR: 2×, and 3×/4× with frames made by Pinga from the motion vectors (experimental); XeSS: 2× on Radeon.",
+  "pt": "Insere quadros gerados entre os renderizados para um movimento mais suave. FSR: 2×, e 3×/4× com quadros feitos pelo Pinga a partir dos vetores de movimento (experimental); XeSS: 2× na Radeon."
+ },
+ {
+  "en": "FSR works on any GPU (2×, 3×/4× with Pinga frames); XeSS runs at 2× on Radeon, paced by Intel XeLL.",
+  "pt": "FSR funciona em qualquer GPU (2×, 3×/4× com quadros do Pinga); XeSS roda em 2× na Radeon, ritmado pelo Intel XeLL."
  }
 ]

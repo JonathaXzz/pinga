@@ -31,8 +31,10 @@ pub enum Target {
     /// a part of the output size (`apps/larp` `fsr_render_size`).
     UpscalerScale,
     /// The driver's low latency mode (`larp_gpu::reflex`): 0 off, 1 on,
-    /// 2 on with boost.
+    /// 2 on with boost. Pinga 1.4.6: no longer offered (NVIDIA only).
     Reflex,
+    /// Pinga 1.4.6: AMD Anti-Lag 2 (`larp_gpu::antilag`): 0 off, 1 on.
+    AntiLag,
     /// Native experimental Frame Warp & Async Reprojection (`larp_gpu::framewarp`):
     /// 0 off (default), 1 auto (NVIDIA Reflex 2 / Native), 2 nvidia, 3 native, 4 async.
     FrameWarp,
@@ -92,16 +94,17 @@ impl Target {
     pub const fn layer_default(self) -> Option<&'static str> {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => None,
-            Target::Upscaler => Some("DLSS where the card has it, else FSR"),
+            Target::Upscaler => Some("FSR"),
             Target::UpscalerScale => Some("performance"),
             Target::FsrProvider => Some("the launcher's choice"),
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
             Target::Sharpener => Some("rcas"),
             Target::Reflex => Some("on"),
+            Target::AntiLag => Some("on"),
             Target::FrameWarp => Some("off"),
             Target::FrameGeneration => Some("off"),
-            Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
+            Target::FrameGenerator => Some("FSR"),
             Target::TextureDetail => Some("full"),
             Target::FirstPerson => Some("off"),
             Target::FirstPersonFov => Some("game"),
@@ -119,6 +122,7 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => true,
             Target::UpscalerScale
             | Target::Reflex
+            | Target::AntiLag
             | Target::FrameWarp
             | Target::Upscaler
             | Target::FsrProvider
@@ -451,9 +455,10 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "Game Default (TAAU) uses the game's upscaler. At 1920x1080 it renders at 1280x720. Select DLSS, FSR or XeSS to change the render scale.",
+        about: "Game Default (TAAU) uses the game's upscaler. At 1920x1080 it renders at 1280x720. Select AMD FSR or Intel XeSS to change the render scale.",
         target: Target::Upscaler,
-        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
+        // Pinga 1.4.6: AMD only, DLSS (1) is no longer offered.
+        choices: &[c("off", 0.0), c("fsr", 2.0), c("xess", 3.0)],
         when: When::Reset,
         env: Some("LARP_UPSCALER"),
     },
@@ -471,7 +476,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_mode",
         page: Page::Picture,
         label: "Upscaler mode",
-        about: "Native uses DLAA with DLSS and Native AA with FSR. Series S supports it up to 2560x1440 (experimental). At 1920x1080, Quality renders at 1280x720.",
+        about: "Native uses FSR Native AA. Series S supports it up to 2560x1440 (experimental). At 1920x1080, Quality renders at 1280x720.",
         target: Target::UpscalerScale,
         choices: &[
             c("native", 1.0),
@@ -488,7 +493,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_sharpening",
         page: Page::Picture,
         label: "Upscaler sharpening",
-        about: "Sharpening strength for the upscaled picture (off to 1.0): runs AMD RCAS or CAS under DLSS, FSR's own RCAS under FSR, none with the title's own upscaler.",
+        about: "Sharpening strength for the upscaled picture (off to 1.0): FSR's own RCAS, none with the title's own upscaler.",
         target: Target::Sharpening,
         choices: &[
             c("off", 0.0),
@@ -506,31 +511,14 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("LARP_SHARPENING"),
     },
-    Setting {
-        key: "upscaler_sharpener",
-        page: Page::Picture,
-        label: "DLSS sharpener",
-        about: "Sharpening filter used with DLSS: AMD RCAS (anti-ringing + denoise, default) or AMD CAS (contrast-adaptive micro-contrast). Switches live.",
-        target: Target::Sharpener,
-        choices: &[c("rcas", 0.0), c("cas", 1.0)],
-        when: When::Now,
-        env: Some("LARP_SHARPENER"),
-    },
-    Setting {
-        key: "ray_reconstruction",
-        page: Page::Picture,
-        label: "Ray Reconstruction",
-        about: "Use DLSS to denoise ray-traced reflections and shadows. Requires nvngx_dlssd.dll. The title's spatial filters are configured at startup.",
-        target: Target::RayReconstruction,
-        choices: &[c("off", 0.0), c("on", 1.0)],
-        when: When::Now,
-        env: Some("LARP_RR"),
-    },
+    // Pinga 1.4.6: the DLSS sharpener (RCAS/CAS on DLSS's picture) and DLSS Ray
+    // Reconstruction are NVIDIA only and no longer offered; their keys in an older
+    // settings.ini are ignored.
     Setting {
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        about: "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR makes 2x, 3x and 4x with frames the layer makes from the motion vectors; XeSS is 2x on NVIDIA/AMD and up to 4x on Intel Arc). Needs DLSS, FSR or XeSS upscaling.",
+        about: "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR makes 2x, 3x and 4x with frames Pinga makes from the motion vectors; XeSS makes 2x on Radeon). Needs FSR or XeSS upscaling.",
         target: Target::FrameGeneration,
         choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0)],
         when: When::Now,
@@ -540,30 +528,25 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card; 3x and 4x with frames the layer makes), or Intel XeSS (2x on NVIDIA/AMD, 2x-4x on Intel Arc; libxess_fg.dll + libxell.dll in xess\\ beside vodka.exe). Switches live: the swap chain is made anew; FSR 2x presents through AMD's own swap chain, which paces the frames and leaves the HUD out.",
+        about: "What generates the pictures between the title's frames: AMD FSR (2x through AMD's own swap chain, which paces the frames and leaves the HUD out; 3x and 4x with frames Pinga makes) or Intel XeSS (2x on Radeon, paced by Intel XeLL; libxess_fg.dll + libxell.dll in xess\\ beside PingaMotor.exe). Switches live: the swap chain is made anew.",
         target: Target::FrameGenerator,
-        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
+        // Pinga 1.4.6: AMD only, DLSS frame generation (1) is no longer offered.
+        choices: &[c("fsr", 2.0), c("xess", 3.0)],
         when: When::Now,
         env: Some("LARP_FRAME_GENERATOR"),
     },
+    // Pinga 1.4.6: AMD Anti-Lag 2 in the place of NVIDIA Reflex; Reflex 2 Frame Warp
+    // (NVIDIA only) is no longer offered.
     Setting {
-        key: "reflex",
+        key: "anti_lag",
         page: Page::Picture,
-        label: "NVIDIA Reflex",
-        about: "The driver starts each frame's game tick as late as the card can take the frame, so what the pad does shows sooner. Boost also holds the card at its highest clock. NVIDIA cards.",
-        target: Target::Reflex,
-        choices: &[c("off", 0.0), c("on", 1.0), c("boost", 2.0)],
-        when: When::Now,
-        env: Some("LARP_REFLEX"),
-    },
-    Setting {
-        key: "frame_warp",
-        page: Page::Picture,
-        label: "Reflex 2 Frame Warp (Experimental)",
-        about: "Experimental NVIDIA Reflex 2 Frame Warp (requires nvngx_latewarp.dll in dlss/ or streamline/). Warps each HUDless 3D frame to your latest camera aim right before display while keeping the HUD unwarped. Best in 1st-person at high FPS without Frame Gen. Off by default.",
-        target: Target::FrameWarp,
+        label: "AMD Anti-Lag 2",
+        about: "AMD's driver holds the game tick until just before the card can take the frame, so what the pad does shows sooner (Radeon, Adrenalin 24 or newer). It stands aside while frame generation runs: FSR paces those pictures itself and XeSS with Intel XeLL. Switches live.",
+        target: Target::AntiLag,
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
+        // The launcher always gives LARP_ANTILAG (its own switch); it is the
+        // default here (`larp_gpu::antilag::ask`), not a lock on the menu.
         env: None,
     },
     Setting {

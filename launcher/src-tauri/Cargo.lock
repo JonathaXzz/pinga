@@ -2414,7 +2414,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pinga"
-version = "1.4.5"
+version = "1.4.6"
 dependencies = [
  "anyhow",
  "reqwest 0.12.28",

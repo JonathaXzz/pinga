@@ -125,7 +125,7 @@ fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
 }
 
 /// Silently ensures the NVIDIA driver shader-heap profile is registered for
-/// `vodka.exe` before launching Play; prompts UAC once only when exit code 2
+/// `PingaMotor.exe` before launching Play; prompts UAC once only when exit code 2
 /// indicates the profile needs administrator privileges to be created/updated.
 fn ensure_nvprofile(exe: &Path, root: &Path, output: &mut Output) {
     let is_nvidia = crate::hardware::detect()
@@ -152,7 +152,7 @@ pub fn runtime_dir(exe: &Path) -> Result<PathBuf> {
     config::validate_path("larpExe", exe)?;
     Ok(exe
         .parent()
-        .context("The LARP executable needs a parent directory")?
+        .context("The Pinga engine needs a parent directory")?
         .to_owned())
 }
 
@@ -234,7 +234,7 @@ fn overlay_theme_env(theme: &config::Theme) -> String {
     parts.join(";")
 }
 
-/// Sherex AMD: what the prepared shaders depend on: this launcher, vodka.exe, the AMD replacement
+/// Sherex AMD: what the prepared shaders depend on: this launcher, PingaMotor.exe, the AMD replacement
 /// shaders, the game's executable and the card's driver (the pipelines are the driver's). When
 /// any of them changes, Play prepares the shaders again before the game starts (the translated
 /// shaders still in the cache make that run short).
@@ -391,7 +391,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     let paths = &config.paths;
     ensure!(
         !config::is_launcher_exe(&paths.larp_exe),
-        "The Pinga engine is set to vodka-launcher.exe (the launcher itself). Select vodka.exe in Settings -> Game & Paths."
+        "The Pinga engine is set to Pinga.exe (the launcher itself). Select PingaMotor.exe in Settings -> Game & Paths."
     );
     let mut child = command(&paths.larp_exe);
     child.current_dir(root);
@@ -437,14 +437,14 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         .env("LARP_CACHE_DIR", &paths.cache_dir);
     // Sherex AMD: only the larp AMD replacement shaders built for AMD's 2,097,152-view heap (the
     // fix for the hang on entering the world). The folder set in Settings wins while it exists;
-    // otherwise the one beside vodka.exe, so the install can be moved. VODKA's own (NVIDIA)
+    // otherwise the one beside PingaMotor.exe, so the install can be moved. VODKA's own (NVIDIA)
     // replacements and the source tree are never used: on AMD they hung the card.
     let shader_replace = [paths.shader_replace.clone(), root.join("shader-replace-amd-wide")]
         .into_iter()
         .find(|path| !path.as_os_str().is_empty() && path.is_dir());
     let Some(dir) = shader_replace else {
         anyhow::bail!(
-            "Falta a pasta 'shader-replace-amd-wide' ao lado do vodka.exe ({}). Extraia o pacote do Sherex AMD inteiro numa pasta.",
+            "Falta a pasta 'shader-replace-amd-wide' ao lado do PingaMotor.exe ({}). Extraia o pacote do Pinga inteiro numa pasta.",
             root.join("shader-replace-amd-wide").display()
         );
     };
@@ -985,7 +985,7 @@ impl Runner {
             if let Some(child) = active.child.as_mut()
                 && child.try_wait()?.is_none()
             {
-                child.kill().context("Stopping vodka.exe")?;
+                child.kill().context("Stopping PingaMotor.exe")?;
             }
         }
         Ok(())
@@ -1194,7 +1194,7 @@ impl Runner {
             output.status.pipelines = None;
             output.status.pipelines_total = None;
             output.message("Translating shaders in compatibility mode");
-            output.note("This LARP build uses translate --pipelines. Compatibility mode reports shader and pipeline results, and may leave the gameplay cache unchanged.");
+            output.note("This Pinga build uses translate --pipelines. Compatibility mode reports shader and pipeline results, and may leave the gameplay cache unchanged.");
             let mut fallback = prepare_command(config, root, kind)?;
             fallback
                 .arg("translate")
@@ -1210,7 +1210,7 @@ impl Runner {
     fn execute(&self, mut command: Command, output: &mut Output) -> Result<RunReport> {
         let mut active = self.active.lock().unwrap();
         ensure!(!active.cancelled, "Operation canceled");
-        let mut child = command.spawn().context("Starting vodka.exe")?;
+        let mut child = command.spawn().context("Starting PingaMotor.exe")?;
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         active.child = Some(child);
@@ -1258,10 +1258,11 @@ impl Runner {
                 {
                     panic = Some(line.text[at..].trim().to_owned());
                 }
-                if (fault.is_empty() && lower.contains("larp: unhandled exception"))
+                if (fault.is_empty()
+                    && (lower.contains("pinga: unhandled exception") || lower.contains("larp: unhandled exception")))
                     || (!fault.is_empty() && fault.len() < 4 && lower.trim_start().starts_with("title said:"))
                 {
-                    fault.push(line.text.trim().trim_start_matches("larp: ").to_owned());
+                    fault.push(crate::crashreport::strip_prefix(line.text.trim()).to_owned());
                 }
                 unknown_prepare |= lower.contains("prepare-shaders")
                     && (lower.contains("unrecognized subcommand")
@@ -1415,7 +1416,7 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash_tail: &str) -> String
             "GPU Driver Reset / Device Removed (0x887A0005): On NVIDIA, run Apply NVIDIA Profile in Settings -> Advanced (sets 2 GB shader heap). On 8 GB GPUs, use Series S and close browsers/overlays.".into()
         }
         0xC000_0409 => {
-            "Out of VRAM / Pagefile or Integrated GPU selected (0xC0000409): Set vodka.exe to High Performance GPU in Windows Graphics Settings, use Series S, and ensure Windows Virtual Memory (pagefile) is System Managed.".into()
+            "Out of VRAM / Pagefile or Integrated GPU selected (0xC0000409): Set PingaMotor.exe to High Performance GPU in Windows Graphics Settings, use Series S, and ensure Windows Virtual Memory (pagefile) is System Managed.".into()
         }
         0x8000_0003 => {
             if lower.contains("+0x3e42541") {
@@ -1471,7 +1472,7 @@ fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
     let hint = if lower.contains("887a0005") || lower.contains("887a0006") || lower.contains("887a0007") {
         "The GPU driver reset: run Apply NVIDIA Profile in Settings -> Advanced, use Series S on 8 GB cards, and close browsers and overlays."
     } else if lower.contains("d3d12 xdxr error") || lower.contains("887e0003") {
-        "D3D12 / Agility SDK initialization failed: open Runtimes -> verify Direct3D 12 Agility SDK, set vodka.exe to High Performance NVIDIA GPU in Windows Graphics Settings, and close overlays (RivaTuner/MSI Afterburner)."
+        "D3D12 / Agility SDK initialization failed: open Runtimes -> verify Direct3D 12 Agility SDK, set PingaMotor.exe to High Performance NVIDIA GPU in Windows Graphics Settings, and close overlays (RivaTuner/MSI Afterburner)."
     } else if lower.contains("8007000e") || lower.contains("bad_alloc") || lower.contains("out of memory") {
         "Windows ran out of memory: set your pagefile to System Managed and close other heavy apps."
     } else if lower.contains("sl.") || lower.contains("mfgunlocker") || lower.contains("nvngx") {
@@ -1494,11 +1495,11 @@ mod tests {
         let game = dir.path().join("Jogo");
         fs::create_dir_all(install.join("shader-replace-amd-wide")).unwrap();
         fs::create_dir_all(&game).unwrap();
-        fs::write(install.join("vodka.exe"), b"core").unwrap();
+        fs::write(install.join("PingaMotor.exe"), b"core").unwrap();
         fs::write(install.join("shader-replace-amd-wide").join("a.compute.dxil"), b"s").unwrap();
         fs::write(game.join(GAME_EXE), b"game").unwrap();
         let mut config = Config::initial(dir.path());
-        config.paths.larp_exe = install.join("vodka.exe");
+        config.paths.larp_exe = install.join("PingaMotor.exe");
         config.paths.game_dir = game.clone();
         config.paths.cache_dir = dir.path().join("cache");
         config.paths.shader_replace = PathBuf::new();
@@ -1569,7 +1570,7 @@ mod tests {
     fn play_sets_dlss_int8_environment_only_when_enabled() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("launcher");
-        // Sherex AMD: the AMD replacement shaders' folder a launch needs beside vodka.exe.
+        // Sherex AMD: the AMD replacement shaders' folder a launch needs beside PingaMotor.exe.
         fs::create_dir_all(root.join("shader-replace-amd-wide")).unwrap();
         let game = temp.path().join("game");
         let runtime = game.join("bin").join("dlss-int8");
@@ -1579,7 +1580,7 @@ mod tests {
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game,
-                larp_exe: root.join("vodka.exe"),
+                larp_exe: root.join("PingaMotor.exe"),
                 data_dir: temp.path().join("data"),
                 cache_dir: temp.path().join("cache"),
                 ..Default::default()
@@ -1697,7 +1698,7 @@ mod tests {
         // And what a launch with every optional key turned on really sets.
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("launcher");
-        // Sherex AMD: the AMD replacement shaders' folder a launch needs beside vodka.exe.
+        // Sherex AMD: the AMD replacement shaders' folder a launch needs beside PingaMotor.exe.
         fs::create_dir_all(root.join("shader-replace-amd-wide")).unwrap();
         let game = temp.path().join("game");
         let runtime = game.join("bin").join("dlss-int8");
@@ -1707,7 +1708,7 @@ mod tests {
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game,
-                larp_exe: root.join("vodka.exe"),
+                larp_exe: root.join("PingaMotor.exe"),
                 data_dir: temp.path().join("data"),
                 cache_dir: temp.path().join("cache"),
                 ..Default::default()

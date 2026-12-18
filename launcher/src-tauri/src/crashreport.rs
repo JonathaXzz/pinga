@@ -59,7 +59,7 @@ pub struct Crash<'a> {
     pub game: bool,
     /// The launcher's diagnosis, as the console and the banner show it.
     pub message: &'a str,
-    /// vodka.exe's exit code, when it ended with one.
+    /// PingaMotor.exe's exit code, when it ended with one.
     pub code: Option<i32>,
     /// How long it ran.
     pub ran: Duration,
@@ -286,7 +286,7 @@ impl Findings {
                 found.removal = removal_reason(raw);
             }
             if found.fatal.is_none() && fatal(line.body) {
-                found.fatal = Some(line.body.trim_start_matches("larp: ").to_owned());
+                found.fatal = Some(strip_prefix(line.body).to_owned());
             }
             match line.level() {
                 Level::Error => {
@@ -301,10 +301,16 @@ impl Findings {
     }
 }
 
+/// Pinga 1.4.6: the engine's own lines start `pinga: ` (older engines `larp: `).
+pub(crate) fn strip_prefix(body: &str) -> &str {
+    body.strip_prefix("pinga: ").or_else(|| body.strip_prefix("larp: ")).unwrap_or(body)
+}
+
 /// The game's own fatal lines (`larp_loader::log_crash`, its exception handler, a Rust panic).
 fn fatal(body: &str) -> bool {
-    ["larp: host GPU failure", "larp: unhandled exception", "larp: panic"].iter().any(|start| body.starts_with(start))
-        || body.contains(" panicked at ")
+    ["host GPU failure", "unhandled exception", "panic"].iter().any(|start| {
+        (body.starts_with("pinga: ") || body.starts_with("larp: ")) && strip_prefix(body).starts_with(start)
+    }) || body.contains(" panicked at ")
 }
 
 /// The HRESULT in `… device removed: <Windows' words> (0x887A0006) …`.
@@ -465,7 +471,7 @@ fn advice(crash: &Crash, found: &Findings) -> Vec<&'static str> {
     if found.card.as_deref().and_then(vram_mb).is_some_and(|mb| mb < 2048) {
         tips.push(
             "O jogo rodou numa placa com pouca memória própria (o vídeo integrado?): em Configurações > Sistema > Tela > \
-             Elementos gráficos, ponha o vodka.exe em \"Alto desempenho\".",
+             Elementos gráficos, ponha o PingaMotor.exe em \"Alto desempenho\".",
         );
     }
     let code = crash.code.map(|code| code as u32);
@@ -490,7 +496,7 @@ fn advice(crash: &Crash, found: &Findings) -> Vec<&'static str> {
     } else {
         match code {
             Some(0xC000_0409) => tips.extend([
-                "Confira se o vodka.exe usa a placa AMD (Elementos gráficos do Windows > \"Alto desempenho\"), não o vídeo \
+                "Confira se o PingaMotor.exe usa a placa AMD (Elementos gráficos do Windows > \"Alto desempenho\"), não o vídeo \
                  integrado.",
                 "Deixe o arquivo de paginação \"Gerenciado pelo sistema\"; em placas de 8 GB, use o perfil Series S.",
             ]),
@@ -517,7 +523,7 @@ fn summary(crash: &Crash, found: &Findings) -> Vec<String> {
     match crash.code.map(|code| code as u32) {
         // A host GPU failure always ends the game with DEVICE_REMOVED: the cause above says more.
         Some(0x887A_0005) if found.removal.is_some() => {}
-        Some(code) => lines.push(format!("Saída do vodka.exe: {}", describe(code))),
+        Some(code) => lines.push(format!("Saída do PingaMotor.exe: {}", describe(code))),
         None => {}
     }
     if let Some(card) = &found.card {
@@ -544,7 +550,7 @@ fn summary(crash: &Crash, found: &Findings) -> Vec<String> {
         ));
     }
     if let Some(entry) = crash_entry(crash.crash_tail) {
-        let entry = entry.trim_start_matches("larp: ");
+        let entry = strip_prefix(entry);
         let same = found.fatal.as_deref().is_some_and(|fatal| cut(fatal, 60) == cut(entry, 60));
         if !same {
             lines.push(format!("crashes.log: {}", cut(entry, 240)));
@@ -624,7 +630,7 @@ mod tests {
 
     /// A session that hung the card, as the 1.15.28 tests' logs have it.
     const HUNG: &str = "\
-[launcher] Play • D:\\Sherex\\vodka.exe
+[launcher] Play • D:\\Sherex\\PingaMotor.exe
 [stderr] 2026-12-11T15:47:46.632197Z  INFO vodka: vodka build build=\"VODKA-BUILD-ID:sherex-amd-0.5.5-0b3d80d;\"
 [stdout] console        Xbox Series S
 [stderr] 2026-12-11T15:47:48.170056Z  INFO larp_gpu::host: host GPU: AMD Radeon RX 6600 vendor=0x1002 device=0x73ff vram_mb=8146
@@ -677,8 +683,8 @@ mod tests {
         let text = lines.join("\n");
         assert!(lines[0].starts_with("O jogo parou com erro depois de 2 min 17 s"), "{text}");
         assert!(text.contains("DXGI_ERROR_DEVICE_HUNG, 0x887A0006"), "{text}");
-        // vodka.exe's DEVICE_REMOVED says less than the cause.
-        assert!(!text.contains("Saída do vodka.exe"), "{text}");
+        // PingaMotor.exe's DEVICE_REMOVED says less than the cause.
+        assert!(!text.contains("Saída do PingaMotor.exe"), "{text}");
         assert!(text.contains("Adrenalin"), "{text}");
         assert!(!text.contains("vídeo integrado"), "{text}");
     }
@@ -687,7 +693,7 @@ mod tests {
     fn a_crash_without_a_removal_shows_its_exit_code() {
         let crash = Crash { code: Some(0xC000_0005_u32 as i32), ..hung("") };
         let text = summary(&crash, &Findings::default()).join("\n");
-        assert!(text.contains("Saída do vodka.exe: acesso inválido à memória (EXCEPTION_ACCESS_VIOLATION, 0xC0000005)"), "{text}");
+        assert!(text.contains("Saída do PingaMotor.exe: acesso inválido à memória (EXCEPTION_ACCESS_VIOLATION, 0xC0000005)"), "{text}");
     }
 
     #[test]

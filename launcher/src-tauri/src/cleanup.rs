@@ -29,7 +29,7 @@ pub struct Report {
 }
 
 /// The processes that must not be running while their files go.
-const BUSY: [&str; 3] = ["vodka.exe", "game_scarlett_master.exe", "larp.exe"];
+const BUSY: [&str; 4] = ["PingaMotor.exe", "vodka.exe", "game_scarlett_master.exe", "larp.exe"];
 
 /// What to remove for `config`, with the launcher's folder `base` and the program's folder
 /// `program` (where sherex-launcher.exe is).

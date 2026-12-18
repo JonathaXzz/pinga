@@ -55,7 +55,6 @@ const ULTRA: &[(&str, &str)] = &[
     ("rt_lod_light_shadows", "on"),
     ("rt_dynamic_shadows", "on"),
     ("bvh_quality", "high"),
-    ("reflex", "off"),
 ];
 
 /// Cards of 10-12 GB (RX 6700 XT, RX 7700 XT, RX 6750 XT): full textures, the costly passes at
@@ -81,7 +80,6 @@ const ALTO: &[(&str, &str)] = &[
     ("rt_lod_light_shadows", "on"),
     ("rt_dynamic_shadows", "on"),
     ("bvh_quality", "medium"),
-    ("reflex", "off"),
 ];
 
 /// Cards of 8 GB (RX 6600 / 6600 XT / 6650 XT / 7600): the configuration measured on the RX 6600
@@ -102,7 +100,6 @@ const MEDIO: &[(&str, &str)] = &[
     ("grass_lod", "0.5"),
     // Aiming turns the depth-of-field blur on: its passes cost fps and hitch the first aims.
     ("depth_of_field", "off"),
-    ("reflex", "off"),
 ];
 
 /// Cards under 8 GB or older ones (RX 5000, RX 400/500, RX 6500 XT): everything low, the upscaler
@@ -129,7 +126,6 @@ const BAIXO: &[(&str, &str)] = &[
     ("rt_dynamic_shadows", "off"),
     ("bvh_quality", "low"),
     ("depth_of_field", "off"),
-    ("reflex", "off"),
 ];
 
 /// The preset for a card with `vram` bytes of its own memory (0: unknown) named `gpu`.

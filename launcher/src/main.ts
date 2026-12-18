@@ -684,7 +684,7 @@ function getTopbarSubtitle(): string {
     case 'Play':
       return ready
         ? `Pinga v${boot?.appVersion ?? ''} by jmxzvk · Quick settings save automatically and apply when the game starts.`
-        : 'Two steps: point Pinga at the game and at vodka.exe. Everything else is set up for you.'
+        : 'Two steps: point Pinga at the game and at PingaMotor.exe. Everything else is set up for you.'
     case 'Setup':
       return 'Checks your PC for the usual causes of crashes and low FPS, and fixes them in one click.'
     case 'Settings':
@@ -1093,7 +1093,7 @@ function renderFirstRunSetup(): string {
         <li class="setup-step ${step2Done ? 'done' : step1Done ? 'now' : ''}">
           <span class="step-num">${step2Done ? icons.check : '2'}</span>
           <div class="step-copy">
-            <strong>Locate vodka.exe</strong>
+            <strong>Locate PingaMotor.exe</strong>
             <small class="${pathStates.larpExe.state === 'error' ? 'bad' : ''}">${esc(
               step2Done ? config.paths.larpExe : pathStates.larpExe.state === 'error' ? pathStates.larpExe.detail : 'Found automatically when placed beside the launcher',
             )}</small>
@@ -2692,7 +2692,7 @@ function renderRuntimes(): string {
             </article>`
         })
         .join('')
-    : `<div class="empty-state">${runtimeLoading ? 'Verifying local runtime SHA-256 digests…' : 'Configure vodka.exe first to inspect runtimes.'}</div>`
+    : `<div class="empty-state">${runtimeLoading ? 'Verifying local runtime SHA-256 digests…' : 'Configure PingaMotor.exe first to inspect runtimes.'}</div>`
 
   return `
     <div class="runtimes-stack">
@@ -2706,7 +2706,7 @@ function renderRuntimes(): string {
             </span>
           </div>
           <div class="runtimes-dir">
-            <span class="runtimes-dir-text" title="${esc(root || 'Not configured')}">${esc(root || 'Configure vodka.exe to set runtime directory')}</span>
+            <span class="runtimes-dir-text" title="${esc(root || 'Not configured')}">${esc(root || 'Configure PingaMotor.exe to set runtime directory')}</span>
             ${root ? `<button type="button" class="btn sm icon-only ghost" data-action="copy-runtime-dir" title="Copy runtime folder path" aria-label="Copy runtime folder path">${icons.copy}</button>` : ''}
           </div>
         </div>
@@ -3245,7 +3245,7 @@ async function pickPath(key: keyof Paths | 'mfgUnlocker'): Promise<void> {
  * they were not prepared to the end for this install, game and driver (`shaders_prepared`),
  * then starts the game; "Cancel and play" starts it at once (the game makes what is missing).
  * It is a tab of the rail while the preparation runs, not a window over the launcher: the
- * other tabs stay usable (vodka.exe leaves a processor free), and its rail item shows the
+ * other tabs stay usable (PingaMotor.exe leaves a processor free), and its rail item shows the
  * percentage. Its bar fills while the game files are read (`SCAN`, bytes) and then while
  * the shaders are translated (`PROGRESS`, shaders), each with the time left.
  * ============================================================================ */

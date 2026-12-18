@@ -234,9 +234,28 @@ extern "system" fn create_queue(
 extern "system" fn set_staging_buffer_size(_: Factory, size: u32) -> HRESULT {
     tracing::debug!(size, "dstorage: staging buffer size");
     if let Some(scheduler) = scheduler() {
-        scheduler.lock().staging = u64::from(size);
+        scheduler.lock().staging = staging_floor().max(u64::from(size));
     }
     S_OK
+}
+
+/// Pinga 1.4.6: `PINGA_DSTORAGE_STAGING_MB` (16 to 512): the least staging the
+/// running reads may hold, so more reads and decodes run at once on a fast
+/// drive (the Bogdy and LMB reviews: compare 32, 64 and 128 before 256). Unset:
+/// the title's own size, as before.
+fn staging_floor() -> u64 {
+    static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        let mb = parse_staging_mb(std::env::var("PINGA_DSTORAGE_STAGING_MB").ok().as_deref());
+        if mb > 0 {
+            tracing::info!(mb, "dstorage: staging of at least {mb} MiB (PINGA_DSTORAGE_STAGING_MB)");
+        }
+        mb << 20
+    })
+}
+
+fn parse_staging_mb(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).filter(|mb| (16..=512).contains(mb)).unwrap_or(0)
 }
 
 fn text(name: *const c_char) -> String {
@@ -528,7 +547,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     next_id: 0,
                     next_seq: 0,
                     staged: 0,
-                    staging: STAGING,
+                    staging: staging_floor().max(STAGING),
                     starved: false,
                     blocked: None,
                     clock: [0; 4],
@@ -1649,6 +1668,16 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn the_staging_floor_takes_16_to_512_mib_or_nothing() {
+        assert_eq!(parse_staging_mb(None), 0);
+        assert_eq!(parse_staging_mb(Some(" 64 ")), 64);
+        assert_eq!(parse_staging_mb(Some("128")), 128);
+        for bad in ["", "8", "1024", "x", "-64"] {
+            assert_eq!(parse_staging_mb(Some(bad)), 0, "{bad}");
+        }
+    }
 
     /// A mip buffer's destination is written whole: what the request does
     /// not bring is zeros, whatever the buffer held before.

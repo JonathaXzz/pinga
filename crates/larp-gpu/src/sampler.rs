@@ -54,8 +54,13 @@ impl Fields {
             AddressW: D3D12_TEXTURE_ADDRESS_MODE(self.address[2] as i32),
             // Tequila 94e3ef8: leave LARP_MIP_BIAS to the shared host policy.
             MipLODBias: self.bias,
+            // Pinga 1.4.6: a floor (16x by default, `PINGA_ANISO_FLOOR`) for the title's
+            // own anisotropic samplers alone: plain filtering (no comparison, no
+            // minimum/maximum reduction), as the Bogdy review asks; never a sampler
+            // the title made point, bilinear or trilinear.
             MaxAnisotropy: if aniso {
-                self.anisotropy.clamp(1, 16)
+                let title = self.anisotropy.clamp(1, 16);
+                if reduction == 0 { title.max(aniso_floor()) } else { title }
             } else {
                 1
             },
@@ -72,6 +77,50 @@ impl Fields {
     }
 }
 
+/// Pinga 1.4.6: the least anisotropy the title's plain anisotropic samplers
+/// get (`PINGA_ANISO_FLOOR`: 16 by default, `2` to `16`; `0`, `1` or `off`
+/// keep the title's own). Sharper roads, signs and ground at grazing angles
+/// on a card with the room for it; static samplers of the translated shaders
+/// are left alone (they are part of the pipelines' keys).
+fn aniso_floor() -> u32 {
+    static FLOOR: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        let floor = parse_aniso_floor(std::env::var("PINGA_ANISO_FLOOR").ok().as_deref());
+        tracing::info!(floor, "sampler: anisotropic floor for the title's anisotropic samplers (PINGA_ANISO_FLOOR)");
+        floor
+    })
+}
+
+fn parse_aniso_floor(value: Option<&str>) -> u32 {
+    match value.map(str::trim) {
+        None | Some("") => 16,
+        Some(v) if v.eq_ignore_ascii_case("off") => 1,
+        Some(v) => v.parse::<u32>().map_or(16, |n| n.clamp(1, 16)),
+    }
+}
+
+/// `LARP_SECONDARY_MIP_BIAS`: include the console's secondary sampler LOD bias
+/// (word 12) when building host samplers. Defaults on; `0` / `off` disables it
+/// for matched visual comparisons.
+fn secondary_bias_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_SECONDARY_MIP_BIAS", "secondary sampler mip bias")
+}
+
+/// Secondary bias is signed 1.4. Combine the title fields before the
+/// shared host policy runs, preserving a lone primary (including -0).
+fn level_bias(primary: f32, secondary: f32, use_secondary: bool) -> f32 {
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let primary = finite(primary);
+    let secondary = if use_secondary {
+        finite(secondary).clamp(-2.0, 31.0 / 16.0)
+    } else {
+        0.0
+    };
+    let sum = if secondary == 0.0 { primary } else { primary + secondary };
+    sum.clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX)
+}
+
 /// The console's sampler description (27 words): flags, magnification,
 /// minification, mip and depth filters, filter mode, three address modes,
 /// minimum and maximum LOD, LOD bias, secondary bias, anisotropy, its bias
@@ -86,7 +135,7 @@ pub(crate) fn console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
         address: [words[6], words[7], words[8]],
         min_lod: f(9),
         max_lod: f(10),
-        bias: f(11),
+        bias: level_bias(f(11), f(12), secondary_bias_enabled()),
         anisotropy: words[13],
         compare: words[16],
         border: [f(17), f(18), f(19), f(20)],
@@ -96,7 +145,64 @@ pub(crate) fn console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
 
 #[cfg(test)]
 mod tests {
-    use super::console;
+    use super::*;
+
+    #[test]
+    fn combine_bias_words_before_host_policy() {
+        let mut words = [0; 27];
+        for (primary, secondary, expected) in [
+            (0.0f32, -1.5f32, -1.5f32),
+            (-0.25, -2.0, -2.25),
+            (-0.0, -0.0, -0.0),
+            (1.0, 31.0 / 16.0, 2.9375),
+            (1.0, 3.0, 2.9375),
+            (f32::NAN, -4.0, -2.0),
+            (0.5, f32::INFINITY, 0.5),
+            (f32::NEG_INFINITY, f32::NAN, 0.0),
+            (15.0, 1.0, D3D12_MIP_LOD_BIAS_MAX),
+            (-15.0, -2.0, D3D12_MIP_LOD_BIAS_MIN),
+            (f32::MAX, 0.0, D3D12_MIP_LOD_BIAS_MAX),
+        ] {
+            words[11] = primary.to_bits();
+            words[12] = secondary.to_bits();
+            assert_eq!(console(&words).MipLODBias.to_bits(), expected.to_bits());
+        }
+    }
+
+    #[test]
+    fn the_aniso_floor_lifts_plain_anisotropic_samplers_alone() {
+        assert_eq!(parse_aniso_floor(None), 16);
+        assert_eq!(parse_aniso_floor(Some(" 8 ")), 8);
+        assert_eq!(parse_aniso_floor(Some("0")), 1);
+        assert_eq!(parse_aniso_floor(Some("off")), 1);
+        assert_eq!(parse_aniso_floor(Some("64")), 16);
+        assert_eq!(parse_aniso_floor(Some("x")), 16);
+        let floor = aniso_floor();
+        let mut words = [0; 27];
+        words[13] = 4;
+        // Anisotropic bilinear, plain: lifted to the floor.
+        words[1..=3].copy_from_slice(&[3, 3, 2]);
+        assert_eq!(console(&words).MaxAnisotropy, 4.max(floor));
+        // The same with a comparison (less): the title's own.
+        words[16] = 2;
+        assert_eq!(console(&words).MaxAnisotropy, 4);
+        // A minimum reduction: the title's own.
+        words[16] = 0;
+        words[5] = 1;
+        assert_eq!(console(&words).MaxAnisotropy, 4);
+        // Trilinear: never made anisotropic.
+        words[5] = 0;
+        words[1..=3].copy_from_slice(&[1, 1, 2]);
+        assert_eq!(console(&words).MaxAnisotropy, 1);
+    }
+
+    #[test]
+    fn disabled_secondary_bias_ignores_word_12_and_preserves_primary() {
+        assert_eq!(level_bias(0.0, -1.5, false).to_bits(), 0.0f32.to_bits());
+        assert_eq!(level_bias(-0.0, -1.5, false).to_bits(), (-0.0f32).to_bits());
+        assert_eq!(level_bias(-0.25, -2.0, false).to_bits(), (-0.25f32).to_bits());
+        assert_eq!(level_bias(f32::NAN, -2.0, false).to_bits(), 0.0f32.to_bits());
+    }
 
     #[test]
     fn console_passes_title_bias_to_the_shared_policy_unchanged() {
